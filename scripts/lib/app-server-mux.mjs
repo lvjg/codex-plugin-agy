@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import process from "node:process";
 
 import { resolveCodexBinary } from "./codex-env.mjs";
@@ -13,10 +14,21 @@ import {
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
 const DEFAULT_IDLE_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_INITIALIZE_TIMEOUT_MS = 15_000;
+
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.2.0";
+  } catch {
+    return "0.2.0";
+  }
+}
+
 const DEFAULT_CLIENT_INFO = {
   title: "Codex Bridge",
   name: "Antigravity",
-  version: "0.1.0"
+  version: readPackageVersion()
 };
 
 const DEFAULT_CAPABILITIES = {
@@ -42,10 +54,12 @@ function createProtocolError(message, data = undefined) {
 export class MuxAppServerClient {
   constructor(workspaceRoot, options = {}) {
     this.workspaceRoot = workspaceRoot;
-    this.codexBin = options.codexBin ?? resolveCodexBinary();
+    const explicitCodexBin = typeof options.codexBin === "string" ? options.codexBin.trim() : "";
+    this.codexBin = explicitCodexBin ? resolveCodexBinary(explicitCodexBin) : resolveCodexBinary();
     this.env = options.env ?? process.env;
     this.clientInfo = options.clientInfo ?? DEFAULT_CLIENT_INFO;
     this.capabilities = options.capabilities ?? DEFAULT_CAPABILITIES;
+    this.initializeTimeoutMs = options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
 
     this.child = null;
     this.nextId = 1;
@@ -62,6 +76,7 @@ export class MuxAppServerClient {
     // Server-initiated requests awaiting host approval/input (approvalPolicy: "on-request")
     this.pendingServerRequests = new Map();
     this.onServerRequest = options.onServerRequest ?? null;
+    this.onServerRequestResolved = options.onServerRequestResolved ?? null;
   }
 
   static async connect(workspaceRoot, options = {}) {
@@ -72,6 +87,14 @@ export class MuxAppServerClient {
 
   get activeCaptureCount() {
     return this.activeCaptures.size;
+  }
+
+  hasActiveCapture(threadId) {
+    return Boolean(threadId && this.threadToCapture.has(threadId));
+  }
+
+  getPendingServerRequest(requestId) {
+    return this.pendingServerRequests.get(requestId) ?? null;
   }
 
   async start() {
@@ -91,7 +114,15 @@ export class MuxAppServerClient {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
 
-    child.stdout.on("data", (chunk) => this.#handleStdoutChunk(chunk));
+    child.stdout.on("data", (chunk) => {
+      try {
+        this.#handleStdoutChunk(chunk);
+      } catch (err) {
+        process.stderr.write(
+          `[codex-bridge] Unhandled app-server stdout handler error: ${err instanceof Error ? err.stack : String(err)}\n`
+        );
+      }
+    });
     child.stderr.on("data", (chunk) => {
       this.stderr += chunk;
       if (this.stderr.length > 64 * 1024) {
@@ -114,12 +145,21 @@ export class MuxAppServerClient {
       }
     });
 
-    await this.request("initialize", {
-      clientInfo: this.clientInfo,
-      capabilities: this.capabilities
-    });
-    this.notify("initialized", {});
-    this.initialized = true;
+    try {
+      await this.request(
+        "initialize",
+        {
+          clientInfo: this.clientInfo,
+          capabilities: this.capabilities
+        },
+        { timeoutMs: this.initializeTimeoutMs }
+      );
+      this.notify("initialized", {});
+      this.initialized = true;
+    } catch (err) {
+      await this.close().catch(() => {});
+      throw err;
+    }
   }
 
   #sendMessage(message) {
@@ -139,15 +179,42 @@ export class MuxAppServerClient {
     this.nextId += 1;
 
     return new Promise((resolve, reject) => {
+      let timer = null;
+      const clearTimer = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+
+      if (typeof options.timeoutMs === "number" && options.timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timer = null;
+          if (!this.pendingRequests.has(id)) {
+            return;
+          }
+          this.pendingRequests.delete(id);
+          reject(createProtocolError(`codex app-server ${method} timed out after ${options.timeoutMs}ms.`));
+        }, options.timeoutMs);
+        timer.unref?.();
+      }
+
       this.pendingRequests.set(id, {
-        resolve,
-        reject,
+        resolve: (value) => {
+          clearTimer();
+          resolve(value);
+        },
+        reject: (err) => {
+          clearTimer();
+          reject(err);
+        },
         method,
         onResultSync: typeof options.onResultSync === "function" ? options.onResultSync : null
       });
       try {
         this.#sendMessage({ id, method, params });
       } catch (err) {
+        clearTimer();
         this.pendingRequests.delete(id);
         reject(err);
       }
@@ -161,10 +228,15 @@ export class MuxAppServerClient {
     this.#sendMessage({ method, params });
   }
 
-  respondToServerRequest(requestId, { result, error }) {
+  respondToServerRequest(requestId, { result, error, expectedJobId = null }) {
     const entry = this.pendingServerRequests.get(requestId);
     if (!entry) {
       throw new Error(`No pending server request found for requestId=${requestId}.`);
+    }
+    if (expectedJobId && entry.jobId !== expectedJobId) {
+      throw new Error(
+        `Server request ${requestId} belongs to job ${entry.jobId ?? "unknown"}, not ${expectedJobId}.`
+      );
     }
     this.pendingServerRequests.delete(requestId);
     if (error) {
@@ -176,6 +248,13 @@ export class MuxAppServerClient {
   }
 
   registerCapture(rootThreadId, options = {}) {
+    if (this.threadToCapture.has(rootThreadId)) {
+      const existing = this.threadToCapture.get(rootThreadId);
+      throw new Error(
+        `Thread ${rootThreadId} already has an active turn (jobId=${existing?.jobId ?? "unknown"}). Wait for it to finish, steer it, or fork the thread.`
+      );
+    }
+
     const capture = createTurnCaptureState(rootThreadId, {
       ...options,
       onThreadRegistered: (childThreadId) => {
@@ -248,7 +327,13 @@ export class MuxAppServerClient {
 
     // 1. Server-initiated JSON-RPC request (approvals / user input)
     if (message.id !== undefined && message.method) {
-      this.#handleServerRequest(message);
+      try {
+        this.#handleServerRequest(message);
+      } catch (err) {
+        process.stderr.write(
+          `[codex-bridge] Error handling server request ${message.method}: ${err instanceof Error ? err.message : String(err)}\n`
+        );
+      }
       return;
     }
 
@@ -278,11 +363,61 @@ export class MuxAppServerClient {
 
     // 3. Server notification: route via many-to-one thread index
     if (message.method) {
-      this.#routeNotification(message);
+      try {
+        this.#routeNotification(message);
+      } catch (err) {
+        process.stderr.write(
+          `[codex-bridge] Error routing notification ${message.method}: ${err instanceof Error ? err.message : String(err)}\n`
+        );
+      }
+    }
+  }
+
+  #handleServerRequestResolved(message) {
+    const rawReqId = message.params?.requestId ?? message.params?.id ?? null;
+    if (rawReqId === null || rawReqId === undefined) {
+      return;
+    }
+
+    let key = null;
+    let entry = null;
+    const directKey = String(rawReqId);
+    const prefixedKey = `req-${directKey}`;
+    if (this.pendingServerRequests.has(prefixedKey)) {
+      key = prefixedKey;
+      entry = this.pendingServerRequests.get(prefixedKey);
+    } else if (this.pendingServerRequests.has(directKey)) {
+      key = directKey;
+      entry = this.pendingServerRequests.get(directKey);
+    } else {
+      for (const [k, candidate] of this.pendingServerRequests.entries()) {
+        if (String(candidate.rawId) === directKey) {
+          key = k;
+          entry = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!entry) {
+      return;
+    }
+    this.pendingServerRequests.delete(key);
+    try {
+      this.onServerRequestResolved?.(entry);
+    } catch (err) {
+      process.stderr.write(
+        `[codex-bridge] Error in onServerRequestResolved handler: ${err instanceof Error ? err.message : String(err)}\n`
+      );
     }
   }
 
   #routeNotification(message) {
+    if (message.method === "serverRequest/resolved") {
+      this.#handleServerRequestResolved(message);
+      return;
+    }
+
     const threadId = extractThreadId(message);
     if (threadId) {
       const entry = this.threadToCapture.get(threadId);
@@ -292,10 +427,18 @@ export class MuxAppServerClient {
       }
     }
 
-    // Broadcast thread metadata events only when a single capture is active or thread belongs to none yet.
-    if (message.method === "thread/started" && this.activeCaptures.size === 1) {
-      const [only] = this.activeCaptures;
-      applyTurnNotification(only.capture, message);
+    // Route subagent thread/started strictly via parentThreadId.
+    if (message.method === "thread/started") {
+      const parentThreadId =
+        message.params?.thread?.parentThreadId ??
+        message.params?.parentThreadId ??
+        null;
+      if (parentThreadId) {
+        const parentEntry = this.threadToCapture.get(parentThreadId);
+        if (parentEntry) {
+          applyTurnNotification(parentEntry.capture, message);
+        }
+      }
     }
   }
 
@@ -315,22 +458,45 @@ export class MuxAppServerClient {
         createdAt: new Date().toISOString()
       };
       this.pendingServerRequests.set(requestId, record);
-      this.onServerRequest(record);
-      return;
+      try {
+        this.onServerRequest(record);
+        return;
+      } catch (err) {
+        this.pendingServerRequests.delete(requestId);
+        process.stderr.write(
+          `[codex-bridge] onServerRequest callback failed: ${err instanceof Error ? err.message : String(err)}\n`
+        );
+        try {
+          this.#sendMessage({
+            id: message.id,
+            error: {
+              code: -32603,
+              message: `Host failed to queue server request: ${err instanceof Error ? err.message : String(err)}`
+            }
+          });
+        } catch {
+          // Transport may already be closed.
+        }
+        return;
+      }
     }
 
-    this.#sendMessage({
-      id: message.id,
-      error: {
-        code: -32601,
-        message: `Unsupported server request in non-interactive mode: ${message.method}`
-      }
-    });
+    try {
+      this.#sendMessage({
+        id: message.id,
+        error: {
+          code: -32601,
+          message: `Unsupported server request in non-interactive mode: ${message.method}`
+        }
+      });
+    } catch {
+      // Transport may already be closed.
+    }
   }
 
-  #handleExit(error) {
+  #terminateState(error) {
     if (this.closed) {
-      return;
+      return false;
     }
     this.closed = true;
 
@@ -345,26 +511,17 @@ export class MuxAppServerClient {
     this.activeCaptures.clear();
     this.threadToCapture.clear();
     this.pendingServerRequests.clear();
+    return true;
+  }
+
+  #handleExit(error) {
+    this.#terminateState(error);
   }
 
   async close() {
-    if (this.closed) {
+    if (!this.#terminateState(new Error("codex app-server client closed."))) {
       return;
     }
-    this.closed = true;
-
-    const closeError = new Error("codex app-server client closed.");
-    for (const pending of this.pendingRequests.values()) {
-      pending.reject(closeError);
-    }
-    this.pendingRequests.clear();
-
-    for (const entry of [...this.activeCaptures]) {
-      failTurn(entry.capture, closeError);
-    }
-    this.activeCaptures.clear();
-    this.threadToCapture.clear();
-    this.pendingServerRequests.clear();
 
     if (this.child) {
       const child = this.child;
@@ -394,20 +551,39 @@ export class WorkspaceAppServerPool {
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.clients = new Map();
     this.connecting = new Map();
+    this.closed = false;
     this.reaperTimer = setInterval(() => this.reapIdleClients(), Math.min(60_000, Math.max(5_000, this.idleTtlMs / 3)));
     this.reaperTimer.unref?.();
   }
 
-  async getClient(cwd, perCallOptions = {}) {
-    const workspaceRoot = resolveWorkspaceRoot(cwd);
+  #getAliveClientForRoot(workspaceRoot) {
     const existing = this.clients.get(workspaceRoot);
     if (existing && !existing.closed) {
       existing.lastActivityAt = Date.now();
       return existing;
     }
-
     if (existing?.closed) {
       this.clients.delete(workspaceRoot);
+    }
+    return null;
+  }
+
+  getAliveClient(cwd) {
+    if (this.closed) {
+      return null;
+    }
+    return this.#getAliveClientForRoot(resolveWorkspaceRoot(cwd));
+  }
+
+  async getClient(cwd, perCallOptions = {}) {
+    if (this.closed) {
+      throw new Error("WorkspaceAppServerPool is closed.");
+    }
+
+    const workspaceRoot = resolveWorkspaceRoot(cwd);
+    const existing = this.#getAliveClientForRoot(workspaceRoot);
+    if (existing) {
+      return existing;
     }
 
     if (this.connecting.has(workspaceRoot)) {
@@ -418,9 +594,13 @@ export class WorkspaceAppServerPool {
       ...this.options,
       ...perCallOptions
     })
-      .then((client) => {
-        this.clients.set(workspaceRoot, client);
+      .then(async (client) => {
         this.connecting.delete(workspaceRoot);
+        if (this.closed) {
+          await client.close().catch(() => {});
+          throw new Error("WorkspaceAppServerPool is closed.");
+        }
+        this.clients.set(workspaceRoot, client);
         return client;
       })
       .catch((err) => {
@@ -458,13 +638,19 @@ export class WorkspaceAppServerPool {
   }
 
   async closeAll() {
+    this.closed = true;
     clearInterval(this.reaperTimer);
     const closes = [];
     for (const client of this.clients.values()) {
       closes.push(client.close().catch(() => {}));
     }
+    const inFlight = [...this.connecting.values()].map((promise) =>
+      promise
+        .then((client) => client?.close?.().catch(() => {}))
+        .catch(() => {})
+    );
     this.clients.clear();
     this.connecting.clear();
-    await Promise.all(closes);
+    await Promise.allSettled([...closes, ...inFlight]);
   }
 }

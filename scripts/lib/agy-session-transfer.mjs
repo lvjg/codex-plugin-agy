@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
+import { getWorkingTreeDiffStat } from "./git.mjs";
 import { runCommand } from "./process.mjs";
+import { truncateUtf8Bytes } from "./utf8.mjs";
 
 const MAX_SUMMARY_BYTES = 12 * 1024;
 const MAX_LINE_EXCERPT = 500;
@@ -41,6 +43,16 @@ export function validateTranscriptPath(transcriptPath, options = {}) {
     throw new Error(`Transcript file not found: ${expanded}`);
   }
 
+  let stat;
+  try {
+    stat = fs.statSync(realSource);
+  } catch {
+    throw new Error(`Transcript file not found: ${expanded}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Transcript path must be a regular file: ${realSource}`);
+  }
+
   const allowedRoots = getAllowedBrainRoots(options.allowedRoots ?? []);
   const withinAllowed = allowedRoots.some((root) => {
     try {
@@ -67,27 +79,13 @@ function truncateText(text, maxChars = MAX_LINE_EXCERPT) {
   return `${clean.slice(0, maxChars - 3)}...`;
 }
 
-function truncateUtf8Bytes(text, maxBytes) {
-  const str = String(text ?? "");
-  if (Buffer.byteLength(str, "utf8") <= maxBytes) {
-    return str;
-  }
-  const budget = Math.max(0, maxBytes - Buffer.byteLength(TRUNCATION_NOTICE, "utf8"));
-  let lo = 0;
-  let hi = str.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (Buffer.byteLength(str.slice(0, mid), "utf8") <= budget) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return `${str.slice(0, lo)}${TRUNCATION_NOTICE}`;
-}
-
 export async function extractAntigravityHandoff(cwd, transcriptPath, options = {}) {
   const validPath = validateTranscriptPath(transcriptPath, options);
+
+  const MAX_USER_INPUTS = 8;
+  const MAX_PLANNER_RESPONSES = 3;
+  const MAX_ERRORS = 5;
+  const MAX_TOUCHED_FILES = 30;
 
   const userInputs = [];
   const plannerResponses = [];
@@ -110,22 +108,37 @@ export async function extractAntigravityHandoff(cwd, transcriptPath, options = {
 
     if (step.type === "USER_INPUT" && step.content) {
       userInputs.push(truncateText(step.content, 600));
+      if (userInputs.length > MAX_USER_INPUTS) {
+        userInputs.shift();
+      }
     }
 
     if (step.type === "PLANNER_RESPONSE" && step.content) {
       plannerResponses.push(truncateText(step.content, 800));
+      if (plannerResponses.length > MAX_PLANNER_RESPONSES) {
+        plannerResponses.shift();
+      }
     }
 
     if (step.status === "ERROR" && step.content) {
       errors.push(truncateText(step.content, 300));
+      if (errors.length > MAX_ERRORS) {
+        errors.shift();
+      }
     }
 
-    if (Array.isArray(step.tool_calls)) {
+    if (touchedFiles.size < MAX_TOUCHED_FILES && Array.isArray(step.tool_calls)) {
       for (const tc of step.tool_calls) {
+        if (touchedFiles.size >= MAX_TOUCHED_FILES) {
+          break;
+        }
         const args = tc?.args ?? tc?.arguments ?? {};
         for (const key of ["Path", "path", "file", "TargetFile"]) {
           if (typeof args[key] === "string" && args[key].trim()) {
             touchedFiles.add(args[key].trim());
+            if (touchedFiles.size >= MAX_TOUCHED_FILES) {
+              break;
+            }
           }
         }
       }
@@ -133,7 +146,7 @@ export async function extractAntigravityHandoff(cwd, transcriptPath, options = {
   }
 
   const gitStatus = runCommand("git", ["status", "--short"], { cwd }).stdout?.trim() ?? "";
-  const gitDiffStat = runCommand("git", ["diff", "--stat", "HEAD"], { cwd }).stdout?.trim() ?? "";
+  const gitDiffStat = getWorkingTreeDiffStat(cwd);
 
   const sections = [
     "# Antigravity Session Handoff",
@@ -147,28 +160,28 @@ export async function extractAntigravityHandoff(cwd, transcriptPath, options = {
 
   if (userInputs.length > 0) {
     sections.push("", "## User Goals & Requests");
-    for (const req of userInputs.slice(-8)) {
+    for (const req of userInputs) {
       sections.push(`- ${req}`);
     }
   }
 
   if (touchedFiles.size > 0) {
     sections.push("", "## Referenced / Modified Files");
-    for (const file of [...touchedFiles].slice(0, 30)) {
+    for (const file of touchedFiles) {
       sections.push(`- ${file}`);
     }
   }
 
   if (errors.length > 0) {
     sections.push("", "## Recent Errors Observed");
-    for (const err of errors.slice(-5)) {
+    for (const err of errors) {
       sections.push(`- ${err}`);
     }
   }
 
   if (plannerResponses.length > 0) {
     sections.push("", "## Recent Assistant Findings (Last 3 Turns)");
-    for (const resp of plannerResponses.slice(-3)) {
+    for (const resp of plannerResponses) {
       sections.push(`---\n${resp}`);
     }
   }
@@ -183,7 +196,7 @@ export async function extractAntigravityHandoff(cwd, transcriptPath, options = {
     }
   }
 
-  const summary = truncateUtf8Bytes(sections.join("\n"), MAX_SUMMARY_BYTES);
+  const { text: summary } = truncateUtf8Bytes(sections.join("\n"), MAX_SUMMARY_BYTES, TRUNCATION_NOTICE);
 
   const prompt = [
     "You are receiving a structured handoff from an active Antigravity session.",

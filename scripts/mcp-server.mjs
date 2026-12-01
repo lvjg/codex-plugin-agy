@@ -1,13 +1,24 @@
 #!/usr/bin/env node
 
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
 import { CodexJobManager } from "./lib/job-manager.mjs";
+import { isMainModule } from "./lib/process.mjs";
+
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.2.0";
+  } catch {
+    return "0.2.0";
+  }
+}
 
 const SERVER_INFO = {
-  name: "codex-bridge-runtime",
-  version: "0.1.0"
+  name: "codex-bridge_runtime",
+  version: readPackageVersion()
 };
 
 const SUPPORTED_PROTOCOL_VERSION = "2025-03-26";
@@ -27,7 +38,11 @@ const TOOL_DEFINITIONS = [
         baseRef: { type: "string", description: "Optional base branch/ref for branch scope reviews." },
         focus: { type: "string", description: "Custom review focus text (requires mode='adversarial')." },
         model: { type: "string" },
-        effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        effort: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh"],
+          description: "Reasoning effort override (applies to mode='adversarial')."
+        },
         conversationId: { type: "string" }
       }
     }
@@ -101,7 +116,10 @@ const TOOL_DEFINITIONS = [
       type: "object",
       required: ["jobIds"],
       properties: {
-        cwd: { type: "string" },
+        cwd: {
+          type: "string",
+          description: "Absolute workspace path (recommended so persisted jobs are located across restarts)."
+        },
         jobIds: { type: "array", items: { type: "string" }, minItems: 1 },
         waitMode: { type: "string", enum: ["any", "all"], default: "any" },
         timeoutMs: { type: "integer", minimum: 100, maximum: 120000, default: 60000 }
@@ -129,7 +147,10 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
-        cwd: { type: "string" },
+        cwd: {
+          type: "string",
+          description: "Absolute workspace path (recommended when cancelling or cleaning up a persisted job)."
+        },
         jobId: { type: "string" },
         threadId: { type: "string" },
         cleanupWorktree: { type: "boolean", default: false }
@@ -162,9 +183,19 @@ const TOOL_DEFINITIONS = [
       properties: {
         jobId: { type: "string" },
         requestId: { type: "string" },
-        decision: { type: "string" },
-        answer: { type: "string" },
-        result: { type: "object" }
+        decision: {
+          type: "string",
+          description: "Approval decision value (e.g. 'accept', 'acceptForSession', 'decline', 'cancel')."
+        },
+        answer: {
+          type: "string",
+          description: "Single-question answer string for tool user-input requests."
+        },
+        answers: {
+          type: "object",
+          description: "Map of questionId to answer string(s) or { answers: string[] } for multi-question user-input requests."
+        },
+        result: { type: "object", description: "Raw JSON-RPC result object overriding decision/answer/answers." }
       }
     }
   },
@@ -179,9 +210,16 @@ const TOOL_DEFINITIONS = [
         cwd: { type: "string" },
         threadId: { type: "string" },
         prompt: { type: "string", description: "Optional prompt to immediately start a turn on the forked thread." },
+        sandbox: { type: "string", enum: ["read-only", "workspace-write"], default: "workspace-write" },
         model: { type: "string" },
         effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
-        worktree: { type: "string", enum: ["none", "create"], default: "none" }
+        worktree: {
+          type: "string",
+          enum: ["none", "create"],
+          default: "none",
+          description: "Isolated worktree creation (requires `prompt` so the worktree is tracked by a task job)."
+        },
+        conversationId: { type: "string" }
       }
     }
   },
@@ -333,6 +371,32 @@ function startStdioServer() {
 
   let buffer = "";
   let shuttingDown = false;
+  let eofShuttingDown = false;
+  const inFlight = new Set();
+
+  function dispatchLine(rawLine) {
+    const line = rawLine.trim();
+    if (!line) {
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch (err) {
+      process.stderr.write(`[codex-bridge] Malformed JSON-RPC input: ${err.message}\n`);
+      return;
+    }
+    const task = Promise.resolve(handleMessage(parsed))
+      .catch((err) => {
+        process.stderr.write(
+          `[codex-bridge] Unhandled dispatch error: ${err instanceof Error ? err.stack : String(err)}\n`
+        );
+      })
+      .finally(() => {
+        inFlight.delete(task);
+      });
+    inFlight.add(task);
+  }
 
   async function shutdown() {
     if (shuttingDown) {
@@ -340,7 +404,25 @@ function startStdioServer() {
     }
     shuttingDown = true;
     await manager.close().catch(() => {});
-    process.exit(0);
+    process.stdout.write("", () => {
+      process.exit(0);
+    });
+  }
+
+  async function shutdownOnEof() {
+    if (eofShuttingDown || shuttingDown) {
+      return;
+    }
+    eofShuttingDown = true;
+    if (buffer.trim()) {
+      const trailing = buffer;
+      buffer = "";
+      dispatchLine(trailing);
+    }
+    while (inFlight.size > 0) {
+      await Promise.allSettled([...inFlight]);
+    }
+    await shutdown();
   }
 
   process.stdin.setEncoding("utf8");
@@ -348,29 +430,19 @@ function startStdioServer() {
     buffer += chunk;
     let nl = buffer.indexOf("\n");
     while (nl !== -1) {
-      const line = buffer.slice(0, nl).trim();
+      const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
-      if (line) {
-        let parsed;
-        try {
-          parsed = JSON.parse(line);
-        } catch (err) {
-          process.stderr.write(`[codex-bridge] Malformed JSON-RPC input: ${err.message}\n`);
-          nl = buffer.indexOf("\n");
-          continue;
-        }
-        Promise.resolve(handleMessage(parsed)).catch((err) => {
-          process.stderr.write(`[codex-bridge] Unhandled dispatch error: ${err instanceof Error ? err.stack : String(err)}\n`);
-        });
-      }
+      dispatchLine(line);
       nl = buffer.indexOf("\n");
     }
   });
 
-  process.stdin.on("end", shutdown);
-  process.stdin.on("close", shutdown);
+  process.stdin.on("end", shutdownOnEof);
+  process.stdin.on("close", shutdownOnEof);
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
 
-startStdioServer();
+if (isMainModule(import.meta.url)) {
+  startStdioServer();
+}

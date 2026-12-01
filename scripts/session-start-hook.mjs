@@ -1,30 +1,27 @@
 #!/usr/bin/env node
 
-import fs from "node:fs";
 import process from "node:process";
 
+import { readHookInput, writeHookOutput } from "./lib/hooks.mjs";
 import { getConfig } from "./lib/state-store.mjs";
 import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
-function readHookInput() {
-  const raw = fs.readFileSync(0, "utf8").trim();
-  if (!raw) {
-    return {};
-  }
-  return JSON.parse(raw);
-}
-
 function main() {
   const input = readHookInput();
-  const conversationId = input.conversationId ?? "";
-  const transcriptPath = input.transcriptPath ?? "";
+  const conversationId = String(input.conversationId ?? "").trim();
+  const transcriptPath = String(input.transcriptPath ?? "").trim();
   const cwd = input.cwd || input.workspacePaths?.[0] || process.cwd();
 
   const lines = [];
-  if (conversationId || transcriptPath) {
-    lines.push(
-      `[codex-bridge] conversationId=${conversationId || "unknown"} transcriptPath=${transcriptPath || "unknown"}`
-    );
+  const metaParts = [];
+  if (conversationId) {
+    metaParts.push(`conversationId=${conversationId}`);
+  }
+  if (transcriptPath) {
+    metaParts.push(`transcriptPath=${transcriptPath}`);
+  }
+  if (metaParts.length > 0) {
+    lines.push(`[codex-bridge] ${metaParts.join(" ")}`);
   }
 
   try {
@@ -40,26 +37,24 @@ function main() {
   }
 
   if (lines.length === 0) {
-    process.stdout.write("{}\n");
+    writeHookOutput({});
     return;
   }
 
-  process.stdout.write(
-    `${JSON.stringify({
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: lines.join("\n")
-          }
+  writeHookOutput({
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: lines.join("\n")
         }
-      ]
-    })}\n`
-  );
+      }
+    ]
+  });
 }
 
 try {
   main();
 } catch (err) {
   process.stderr.write(`[codex-bridge] SessionStart hook error: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.stdout.write("{}\n");
+  writeHookOutput({});
 }

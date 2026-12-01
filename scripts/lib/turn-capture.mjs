@@ -16,16 +16,6 @@ export function extractThreadId(message) {
   return message?.params?.threadId ?? message?.params?.thread?.id ?? null;
 }
 
-export function extractTurnId(message) {
-  if (message?.params?.turnId) {
-    return message.params.turnId;
-  }
-  if (message?.params?.turn?.id) {
-    return message.params.turn.id;
-  }
-  return null;
-}
-
 export function collectTouchedFiles(fileChanges) {
   const paths = new Set();
   for (const fileChange of fileChanges ?? []) {
@@ -36,45 +26,6 @@ export function collectTouchedFiles(fileChanges) {
     }
   }
   return [...paths];
-}
-
-function extractReasoningSections(value) {
-  if (!value) {
-    return [];
-  }
-  if (typeof value === "string") {
-    const normalized = value.replace(/\s+/g, " ").trim();
-    return normalized ? [normalized] : [];
-  }
-  if (Array.isArray(value)) {
-    return value.flatMap((entry) => extractReasoningSections(entry));
-  }
-  if (typeof value === "object") {
-    if (typeof value.text === "string") {
-      return extractReasoningSections(value.text);
-    }
-    if ("summary" in value) {
-      return extractReasoningSections(value.summary);
-    }
-    if ("content" in value) {
-      return extractReasoningSections(value.content);
-    }
-    if ("parts" in value) {
-      return extractReasoningSections(value.parts);
-    }
-  }
-  return [];
-}
-
-function mergeReasoningSections(existing, next) {
-  const merged = [...existing];
-  for (const s of next) {
-    const norm = s.replace(/\s+/g, " ").trim();
-    if (norm && !merged.includes(norm)) {
-      merged.push(norm);
-    }
-  }
-  return merged;
 }
 
 function labelForThread(state, threadId) {
@@ -139,6 +90,10 @@ function describeStartedItem(state, item) {
           : `Starting collaboration tool: ${item.tool}.`;
       return { message: summary, phase: "investigating" };
     }
+    case "subAgentActivity": {
+      const label = item.agentNickname ?? item.agentRole ?? item.agentThreadId ?? "subagent";
+      return { message: `Subagent activity (${label}).`, phase: "investigating" };
+    }
     case "webSearch":
       return { message: `Searching: ${shorten(item.query, 96)}`, phase: "investigating" };
     default:
@@ -194,6 +149,11 @@ export function completeTurn(state, turn = null, options = {}) {
     state.finalTurn = turn;
     if (!state.turnId && turn.id) {
       state.turnId = turn.id;
+    }
+    if (turn.status === "completed") {
+      state.error = null;
+    } else if (turn.status === "failed" && turn.error && !state.error) {
+      state.error = turn.error;
     }
   } else if (!state.finalTurn) {
     state.finalTurn = {
@@ -264,7 +224,6 @@ export function createTurnCaptureState(threadId, options = {}) {
     threadId,
     rootThreadId: threadId,
     threadIds: new Set([threadId]),
-    threadTurnIds: new Map(),
     threadLabels: new Map(),
     turnId: null,
     phase: "starting",
@@ -277,14 +236,11 @@ export function createTurnCaptureState(threadId, options = {}) {
     pendingCollaborations: new Set(),
     activeSubagentTurns: new Set(),
     completionTimer: null,
-    inferredCompletionDelayMs: options.inferredCompletionDelayMs ?? 250,
+    inferredCompletionDelayMs: options.inferredCompletionDelayMs ?? 1500,
     lastAgentMessage: "",
     reviewText: "",
-    reasoningSummary: [],
     error: null,
-    messages: [],
     fileChanges: [],
-    commandExecutions: [],
     onProgress: options.onProgress ?? null,
     onThreadRegistered: options.onThreadRegistered ?? null
   };
@@ -310,13 +266,19 @@ function recordItem(state, item, lifecycle, threadId = null) {
     return;
   }
 
+  if (item.type === "subAgentActivity") {
+    const subThreadId = item.agentThreadId ?? item.subAgentThreadId ?? null;
+    if (subThreadId) {
+      registerThread(state, subThreadId, {
+        threadName: item.name ?? null,
+        agentNickname: item.agentNickname ?? null,
+        agentRole: item.agentRole ?? null
+      });
+    }
+    return;
+  }
+
   if (item.type === "agentMessage") {
-    state.messages.push({
-      lifecycle,
-      phase: item.phase ?? null,
-      threadId,
-      text: item.text ?? ""
-    });
     if (item.text && (!threadId || threadId === state.threadId || threadId === state.rootThreadId)) {
       state.lastAgentMessage = item.text;
       if (lifecycle === "completed" && item.phase === "final_answer") {
@@ -332,19 +294,8 @@ function recordItem(state, item, lifecycle, threadId = null) {
     return;
   }
 
-  if (item.type === "reasoning" && lifecycle === "completed") {
-    const sections = extractReasoningSections(item.summary);
-    state.reasoningSummary = mergeReasoningSections(state.reasoningSummary, sections);
-    return;
-  }
-
   if (item.type === "fileChange" && lifecycle === "completed") {
     state.fileChanges.push(item);
-    return;
-  }
-
-  if (item.type === "commandExecution" && lifecycle === "completed") {
-    state.commandExecutions.push(item);
   }
 }
 
@@ -372,9 +323,6 @@ export function applyTurnNotification(state, message) {
 
     case "turn/started":
       registerThread(state, msgThreadId);
-      if (msgThreadId && message.params?.turn?.id) {
-        state.threadTurnIds.set(msgThreadId, message.params.turn.id);
-      }
       if (msgThreadId && msgThreadId !== state.threadId && msgThreadId !== state.rootThreadId) {
         state.activeSubagentTurns.add(msgThreadId);
       } else if (message.params?.turn?.id && !state.turnId) {
@@ -401,24 +349,38 @@ export function applyTurnNotification(state, message) {
       break;
     }
 
-    case "error":
-      state.error = message.params?.error ?? { message: "Unknown Codex app-server error." };
-      emitProgress(state, `Codex error: ${state.error.message ?? JSON.stringify(state.error)}`, "failed");
+    case "error": {
+      const errorObj = message.params?.error ?? { message: "Unknown Codex app-server error." };
+      const errorSummary = errorObj.message ?? JSON.stringify(errorObj);
+      if (message.params?.willRetry === true) {
+        emitProgress(state, `Retrying after transient error: ${errorSummary}`, state.phase);
+        break;
+      }
+      if (msgThreadId && msgThreadId !== state.threadId && msgThreadId !== state.rootThreadId) {
+        const label = labelForThread(state, msgThreadId) ?? msgThreadId;
+        emitProgress(state, `Subagent ${label} reported error: ${errorSummary}`, state.phase);
+        break;
+      }
+      state.error = errorObj;
+      emitProgress(state, `Codex error: ${errorSummary}`, "failed");
       break;
+    }
 
-    case "turn/completed":
+    case "turn/completed": {
       if (msgThreadId && msgThreadId !== state.threadId && msgThreadId !== state.rootThreadId) {
         state.activeSubagentTurns.delete(msgThreadId);
         scheduleInferredCompletion(state);
         break;
       }
+      const completedTurn = message.params?.turn ?? { id: state.turnId ?? "turn", status: "completed" };
       emitProgress(
         state,
-        `Turn ${message.params?.turn?.status ?? "completed"}.`,
-        message.params?.turn?.status === "completed" ? "finalizing" : "failed"
+        `Turn ${completedTurn.status ?? "completed"}.`,
+        completedTurn.status === "completed" ? "finalizing" : "failed"
       );
-      completeTurn(state, message.params?.turn ?? { id: state.turnId ?? "turn", status: "completed" });
+      completeTurn(state, completedTurn);
       break;
+    }
 
     default:
       break;

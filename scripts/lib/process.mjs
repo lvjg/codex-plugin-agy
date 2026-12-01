@@ -1,5 +1,19 @@
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+export function isMainModule(metaUrl) {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return fs.realpathSync(fileURLToPath(metaUrl)) === fs.realpathSync(path.resolve(process.argv[1]));
+  } catch {
+    return path.resolve(fileURLToPath(metaUrl)) === path.resolve(process.argv[1]);
+  }
+}
 
 export function runCommand(command, args = [], options = {}) {
   return spawnSync(command, args, {
@@ -57,6 +71,19 @@ export function binaryAvailable(command, args = ["--version"], options = {}) {
     available: true,
     detail: output.split(/\r?\n/, 1)[0] || "ok"
   };
+}
+
+export function isProcessAlive(pid) {
+  const numericPid = Number(pid);
+  if (!Number.isInteger(numericPid) || numericPid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(numericPid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
 }
 
 export function terminateProcessTree(pid, options = {}) {

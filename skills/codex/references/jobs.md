@@ -13,5 +13,5 @@ Manage active and completed Codex Bridge jobs in the current workspace.
 
 1. Never cancel a running job unless the user explicitly requested it.
 2. If no `jobId` or `threadId` was given, call `codex_status(cwd, includeCompleted: false)`. If multiple jobs are running, ask which one to cancel unless the user asked to cancel all.
-3. Call `codex_interrupt` with `jobId` (or `threadId`) and `cleanupWorktree: true` only when the user wants temporary worktree cleanup (default `false` so edits remain inspectable).
+3. Call `codex_interrupt` with `cwd`, `jobId` (or `threadId`), and `cleanupWorktree: true` only when the user wants temporary worktree cleanup (default `false` so edits remain inspectable). Always pass `cwd` so already-finished persisted jobs can still be located for worktree cleanup.
 4. Report the cancellation status and whether any worktree was removed.

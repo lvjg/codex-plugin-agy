@@ -6,13 +6,22 @@ Delegate substantial debugging, root-cause investigation, or implementation task
 
 1. Determine runtime controls from the user request:
    - `sandbox`: default `"workspace-write"`; switch to `"read-only"` when the user asks only for diagnosis or research without edits.
-   - `model` / `effort`: leave unset unless the user explicitly specifies them (pass concrete model names verbatim; map `spark` -> `gpt-5.3-codex-spark`).
-   - **Thread resumption**: if the user did not explicitly choose `--resume` or `--fresh`, call `codex_status(cwd, conversationId)` first. If a prior persistent task thread exists for this workspace/conversation, use `ask_question` once to choose between continuing it (`resumeLast: true` / `threadId`) or starting a fresh thread.
-   - For complex or ambiguous briefs, read `references/prompting.md` first to tighten the prompt.
+   - **Thread resumption**: if the user did not explicitly choose `--resume` or `--fresh`, call `codex_status(cwd, conversationId)` first. If a prior persistent `kind: "task"` thread exists for this workspace/conversation, use `ask_question` once to choose between continuing it (`resumeLast: true` — resumes the latest persistent `kind: "task"` job, not ephemeral reviews — or explicit `threadId`) or starting a fresh thread.
 2. Choose execution mode:
    - **Fire-and-wait (default)**: call `codex_run` (runs as an Antigravity background task and wakes up on completion).
    - **Parallel workspace edits**: invoke `invoke_subagent(TypeName="codex-rescue", Workspace="share", ...)` so Antigravity isolates the workspace automatically (keep `worktree: "none"` inside the subagent).
-   - **Steerable / approval-interactive / multi-thread**: call `codex_task_start` to get `jobId` + `threadId` immediately, then coordinate with `codex_wait`, `codex_steer`, `codex_respond`, or `codex_interrupt`.
-   - **Forking a thread**: call `codex_thread_fork(cwd, threadId, prompt?, model?, effort?, worktree?)` to branch an existing thread.
+   - **Steerable / approval-interactive / multi-thread**: call `codex_task_start` to get `jobId` + `threadId` immediately, then coordinate with `codex_wait(cwd, jobIds, ...)`, `codex_steer`, `codex_respond` (for approval requests, pass `decision`: `"accept"`, `"acceptForSession"`, `"decline"`, or `"cancel"`), or `codex_interrupt(cwd, jobId/threadId, ...)`. Always pass `cwd` to `codex_wait` and `codex_interrupt` so already-finished persisted jobs remain resolvable.
+   - **Forking a thread**: call `codex_thread_fork(cwd, threadId, prompt?, sandbox?, model?, effort?, worktree?, conversationId?)` to branch an existing thread (forward `conversationId` and `sandbox` when starting a turn with `prompt`).
 3. Report Codex's final message, `filesChanged`, `jobId`, `threadId`, `worktreePath` (if any), and `logPath`.
 4. If Codex is missing or unauthenticated, direct the user to run `/codex setup`.
+
+## Prompt Tightening
+
+When tightening a complex or ambiguous prompt for Codex, preserve the user's goal and constraints while making execution unambiguous:
+
+1. **Lead with the concrete goal and completion criteria**: state what must work and what command/check proves it.
+2. **Name known entrypoints, files, and error outputs**: avoid making Codex re-discover symptoms already observed in the parent conversation.
+3. **Separate constraints, rejected premises, and non-goals**: state hard boundaries (public API compatibility, no destructive migrations, read-only vs workspace-write) alongside explicitly rejected designs, retired concepts, or forbidden transitional compatibility so Codex does not revive them.
+4. **Set blocking and delta bounds for review/re-review briefs**: when asking Codex to verify or re-review a fix, restrict blocking issues to production-reachable defects, contract breaches, and regressions within the change's impact surface rather than tampered-storage or stacked-hypothetical guards.
+5. **Avoid micromanaging step-by-step**: give Codex the invariant and verification target, not a rigid line-by-line script.
+6. **Keep output actionable**: ask for changed files, verification commands run, and any remaining risks or unverified edge cases.

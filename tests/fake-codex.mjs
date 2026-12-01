@@ -37,6 +37,26 @@ function sendError(id, code, message) {
   send({ id, error: { code, message } });
 }
 
+function buildAccountPayload() {
+  if (process.env.FAKE_CODEX_UNAUTH === "1") {
+    return { account: null, requiresOpenaiAuth: true };
+  }
+  const accountType = process.env.FAKE_CODEX_ACCOUNT_TYPE;
+  if (accountType === "amazonBedrock") {
+    return { account: { type: "amazonBedrock" }, requiresOpenaiAuth: true };
+  }
+  if (accountType === "gcp") {
+    return { account: { type: "gcp" }, requiresOpenaiAuth: true };
+  }
+  if (accountType === "apiKey") {
+    return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+  }
+  return {
+    account: { type: "chatgpt", email: "dev@example.com" },
+    requiresOpenaiAuth: true
+  };
+}
+
 function handleRequest(msg) {
   const { id, method, params = {} } = msg;
 
@@ -46,14 +66,17 @@ function handleRequest(msg) {
       return;
 
     case "account/read":
-      sendResult(id, {
-        account: process.env.FAKE_CODEX_UNAUTH === "1" ? null : { type: "chatgpt", email: "dev@example.com" },
-        requiresOpenaiAuth: true
-      });
+      sendResult(id, buildAccountPayload());
       return;
 
     case "config/read":
-      sendResult(id, { config: { model_provider: "openai", model: "gpt-5.4", model_reasoning_effort: "medium" } });
+      sendResult(id, {
+        config: {
+          model_provider: process.env.FAKE_CODEX_OMIT_PROVIDER === "1" ? null : "openai",
+          model: "gpt-5.4",
+          model_reasoning_effort: "medium"
+        }
+      });
       return;
 
     case "thread/start": {
@@ -63,16 +86,35 @@ function handleRequest(msg) {
         cwd: params.cwd,
         sandbox: params.sandbox,
         ephemeral: params.ephemeral,
+        model: params.model ?? null,
+        resumedModel: undefined,
+        forkModel: undefined,
         name: null
       });
+      if (process.env.FAKE_CODEX_EMIT_THREAD_STARTED === "1") {
+        send({
+          method: "thread/started",
+          params: { thread: { id: threadId, parentThreadId: null } }
+        });
+      }
       sendResult(id, { thread: { id: threadId } });
       return;
     }
 
     case "thread/resume": {
       const threadId = params.threadId;
-      if (!threads.has(threadId)) {
-        threads.set(threadId, { id: threadId, cwd: params.cwd, sandbox: params.sandbox });
+      const existing = threads.get(threadId);
+      if (!existing) {
+        threads.set(threadId, {
+          id: threadId,
+          cwd: params.cwd,
+          sandbox: params.sandbox,
+          model: params.model ?? null,
+          resumedModel: params.model ?? null,
+          forkModel: undefined
+        });
+      } else {
+        existing.resumedModel = params.model ?? null;
       }
       sendResult(id, { thread: { id: threadId } });
       return;
@@ -101,7 +143,20 @@ function handleRequest(msg) {
         return;
       }
       const newId = `thr_fork_${seq++}`;
-      threads.set(newId, { id: newId, cwd: params.cwd, forkedFrom: params.threadId });
+      threads.set(newId, {
+        id: newId,
+        cwd: params.cwd,
+        forkedFrom: params.threadId,
+        model: params.model ?? null,
+        forkModel: params.model ?? null,
+        resumedModel: undefined
+      });
+      if (process.env.FAKE_CODEX_EMIT_THREAD_STARTED === "1") {
+        send({
+          method: "thread/started",
+          params: { thread: { id: newId, parentThreadId: null } }
+        });
+      }
       sendResult(id, { thread: { id: newId } });
       return;
     }
@@ -109,6 +164,9 @@ function handleRequest(msg) {
     case "review/start": {
       const turnId = `turn_${seq++}`;
       const reviewThreadId = params.delivery === "detached" ? `thr_rev_${seq++}` : params.threadId;
+      const sourceThread = threads.get(params.threadId);
+      const modelLabel = sourceThread?.model === undefined ? "null" : String(sourceThread.model);
+      const branchPart = params.target?.branch ? ` branch=${params.target.branch}` : "";
       const emitReview = () => {
         const lines = [
           { method: "turn/started", params: { threadId: reviewThreadId, turn: { id: turnId } } },
@@ -123,7 +181,7 @@ function handleRequest(msg) {
               item: {
                 id: "rev1",
                 type: "exitedReviewMode",
-                review: `Standard review ok for target=${params.target?.type ?? "unknown"}`
+                review: `Standard review ok for target=${params.target?.type ?? "unknown"} delivery=${params.delivery ?? "none"}${branchPart} model=${modelLabel}`
               }
             }
           },
@@ -165,9 +223,100 @@ function handleRequest(msg) {
         return;
       }
 
+      if (process.env.FAKE_CODEX_STOP_FAIL === "1" || prompt.includes("[TURN_ERROR_ONLY]")) {
+        setTimeout(() => {
+          send({
+            method: "turn/completed",
+            params: {
+              threadId,
+              turn: {
+                id: turnId,
+                status: "failed",
+                error: { message: "Turn failed cleanly from turn.error" }
+              }
+            }
+          });
+        }, 20);
+        return;
+      }
+
+      if (prompt.includes("[APPROVAL_RESOLVED_BY_SERVER]")) {
+        const reqId = `srv_${seq++}`;
+        const pendingRecord = { threadId, turnId, kind: "approval", resolveTimer: null };
+        pendingApprovals.set(reqId, pendingRecord);
+        setTimeout(() => {
+          send({
+            id: reqId,
+            method: "item/commandExecution/requestApproval",
+            params: { threadId, turnId, command: "npm test" }
+          });
+          pendingRecord.resolveTimer = setTimeout(() => {
+            if (!pendingApprovals.has(reqId)) {
+              return;
+            }
+            pendingApprovals.delete(reqId);
+            send({
+              method: "serverRequest/resolved",
+              params: { requestId: reqId }
+            });
+            setTimeout(() => {
+              send({
+                method: "item/completed",
+                params: {
+                  threadId,
+                  item: { id: `msg_${seq++}`, type: "agentMessage", phase: "final_answer", text: "RESOLVED_EXTERNALLY" }
+                }
+              });
+              send({
+                method: "turn/completed",
+                params: { threadId, turn: { id: turnId, status: "completed" } }
+              });
+            }, 25);
+          }, 250);
+        }, 15);
+        return;
+      }
+
+      if (prompt.includes("[USER_INPUT_SINGLE]")) {
+        const reqId = `srv_${seq++}`;
+        pendingApprovals.set(reqId, { threadId, turnId, kind: "userInput" });
+        setTimeout(() => {
+          send({
+            id: reqId,
+            method: "item/tool/requestUserInput",
+            params: {
+              threadId,
+              turnId,
+              questions: [{ id: "q1", question: "Target environment?" }]
+            }
+          });
+        }, 15);
+        return;
+      }
+
+      if (prompt.includes("[USER_INPUT_MULTI]")) {
+        const reqId = `srv_${seq++}`;
+        pendingApprovals.set(reqId, { threadId, turnId, kind: "userInput" });
+        setTimeout(() => {
+          send({
+            id: reqId,
+            method: "item/tool/requestUserInput",
+            params: {
+              threadId,
+              turnId,
+              questions: [
+                { id: "q1", question: "Target environment?" },
+                { id: "q2", question: "Execution flags?" }
+              ]
+            }
+          });
+        }, 15);
+        return;
+      }
+
       if (prompt.includes("[APPROVAL]")) {
         const reqId = `srv_${seq++}`;
-        pendingApprovals.set(reqId, { threadId, turnId });
+        pendingApprovals.set(reqId, { threadId, turnId, kind: "approval" });
         setTimeout(() => {
           send({
             id: reqId,
@@ -178,12 +327,55 @@ function handleRequest(msg) {
         return;
       }
 
+      const waitForSteer = prompt.includes("[WAIT_FOR_STEER]");
       const slowMatch = prompt.match(/\[SLOW:(\d+)\]/);
-      const delayMs = slowMatch ? Number(slowMatch[1]) : 35;
+      const delayMs = waitForSteer ? 5_000 : slowMatch ? Number(slowMatch[1]) : 35;
 
       const finish = () => {
         activeTimers.delete(threadId);
         const steerText = steeredPrompts.get(threadId);
+
+        if (prompt.includes("[WILL_RETRY_ERROR]")) {
+          send({
+            method: "error",
+            params: {
+              threadId,
+              turnId,
+              willRetry: true,
+              error: { message: "429 transient rate limit" }
+            }
+          });
+        }
+
+        if (prompt.includes("[SUBAGENT_ERROR]")) {
+          const childThreadId = `thr_suberr_${seq++}`;
+          const childTurnId = `turn_suberr_${seq++}`;
+          send({
+            method: "thread/started",
+            params: { thread: { id: childThreadId, parentThreadId: threadId, agentNickname: "helper" } }
+          });
+          send({ method: "turn/started", params: { threadId: childThreadId, turn: { id: childTurnId } } });
+          send({
+            method: "error",
+            params: {
+              threadId: childThreadId,
+              turnId: childTurnId,
+              willRetry: false,
+              error: { message: "Subagent error should not fail parent" }
+            }
+          });
+          send({
+            method: "item/completed",
+            params: {
+              threadId: childThreadId,
+              item: { id: `fc_${seq++}`, type: "fileChange", status: "completed", changes: [{ path: "src/subagent.js" }] }
+            }
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId: childThreadId, turn: { id: childTurnId, status: "completed" } }
+          });
+        }
 
         if (prompt.includes("[COLLAB]")) {
           const childThreadId = `thr_child_${seq++}`;
@@ -214,24 +406,44 @@ function handleRequest(msg) {
         }
 
         let answer = `DONE:${threadId}:${prompt.slice(0, 80)}${steerText ? ` | STEERED:${steerText}` : ""}`;
-        if (prompt.includes("[ADVERSARIAL]") || params.outputSchema) {
+        const adversarialPayload = {
+          verdict: "needs-attention",
+          summary: `Found one high-severity guard gap. (model=${String(params.model ?? null)}, effort=${String(params.effort ?? null)})`,
+          findings: [
+            {
+              severity: "high",
+              title: "Missing input validation",
+              body: "Unchecked parameter can throw at runtime.",
+              file: "src/app.js",
+              line_start: 1,
+              line_end: 5,
+              confidence: 0.92,
+              recommendation: "Validate before use."
+            }
+          ],
+          next_steps: ["Add guard and unit test."]
+        };
+
+        if (prompt.includes("[ECHO_PARAMS]")) {
+          const t = threads.get(threadId) ?? {};
           answer = JSON.stringify({
-            verdict: "needs-attention",
-            summary: "Found one high-severity guard gap.",
-            findings: [
-              {
-                severity: "high",
-                title: "Missing input validation",
-                body: "Unchecked parameter can throw at runtime.",
-                file: "src/app.js",
-                line_start: 1,
-                line_end: 5,
-                confidence: 0.92,
-                recommendation: "Validate before use."
-              }
-            ],
-            next_steps: ["Add guard and unit test."]
+            threadModel: t.model ?? null,
+            resumedModel: t.resumedModel ?? null,
+            forkModel: t.forkModel ?? null,
+            turnModel: params.model ?? null,
+            turnEffort: params.effort ?? null,
+            hasOutputSchema: Boolean(params.outputSchema)
           });
+        } else if (prompt.includes("[INVALID_JSON]")) {
+          answer = "Not valid JSON output from model.";
+        } else if (prompt.includes("[FENCED_JSON]")) {
+          const payload =
+            prompt.includes("[ADVERSARIAL]") || params.outputSchema?.properties?.verdict
+              ? adversarialPayload
+              : { ok: true, source: "fenced", model: params.model ?? null, effort: params.effort ?? null };
+          answer = `Here is the structured response:\n\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+        } else if (prompt.includes("[ADVERSARIAL]") || params.outputSchema) {
+          answer = JSON.stringify(adversarialPayload);
         } else if (process.env.FAKE_CODEX_STOP_VERDICT === "BLOCK" || prompt.includes("[STOP_BLOCK]")) {
           answer = "BLOCK: Missing null check on auth token.";
         } else if (process.env.FAKE_CODEX_STOP_VERDICT === "ALLOW" || prompt.includes("[STOP_ALLOW]")) {
@@ -255,7 +467,7 @@ function handleRequest(msg) {
       };
 
       const timer = setTimeout(finish, delayMs);
-      activeTimers.set(threadId, { timer, turnId });
+      activeTimers.set(threadId, { timer, turnId, finish, finishOnSteer: waitForSteer });
       return;
     }
 
@@ -270,6 +482,11 @@ function handleRequest(msg) {
       }
       steeredPrompts.set(params.threadId, params.input?.[0]?.text ?? "");
       sendResult(id, { turnId: params.expectedTurnId });
+      const active = activeTimers.get(params.threadId);
+      if (active?.finishOnSteer) {
+        clearTimeout(active.timer);
+        active.timer = setTimeout(active.finish, 15);
+      }
       return;
     }
 
@@ -297,13 +514,19 @@ function handleClientResponse(msg) {
   if (!pending) {
     return;
   }
+  if (pending.resolveTimer) {
+    clearTimeout(pending.resolveTimer);
+  }
   pendingApprovals.delete(msg.id);
-  const decision = msg.result?.decision ?? "unknown";
+  const text =
+    pending.kind === "userInput"
+      ? `USER_INPUT_RESPONSE:${JSON.stringify(msg.result ?? {})}`
+      : `APPROVED:${msg.result?.decision ?? "unknown"}`;
   send({
     method: "item/completed",
     params: {
       threadId: pending.threadId,
-      item: { id: `msg_${seq++}`, type: "agentMessage", phase: "final_answer", text: `APPROVED:${decision}` }
+      item: { id: `msg_${seq++}`, type: "agentMessage", phase: "final_answer", text }
     }
   });
   send({

@@ -52,16 +52,16 @@ After installation, run `/codex setup` inside Antigravity to verify your local `
 | Subcommand / Intent | Reference | Purpose |
 | :--- | :--- | :--- |
 | `/codex review` / `/codex adversarial` | `references/review.md` | Standard read-only review (`review/start`) or structured adversarial audit (`review-output.schema.json`) |
-| `/codex rescue` / `steer` / `fork` | `references/rescue.md` + `references/prompting.md` | Hand off debugging/implementation to a persistent Codex thread (`ephemeral: false`), steer mid-flight, or fork a thread |
+| `/codex rescue` / `steer` / `fork` | `references/rescue.md` | Hand off debugging/implementation to a persistent Codex thread (`ephemeral: false`), steer mid-flight, or fork a thread |
 | `/codex status` / `/codex cancel` | `references/jobs.md` | Inspect active/recent jobs, fetch output/log tails, or interrupt a running turn and clean up worktrees |
 | `/codex setup` | `references/setup.md` | Check CLI/auth health, active default model, and toggle workspace `stopReviewGate` |
 | `/codex transfer` | `references/transfer.md` | Compress and transfer an Antigravity `transcript.jsonl` into a resumable Codex thread |
 
-**Custom Model & Reasoning Effort**: By default, `model` and `effort` are left unset to inherit `~/.codex/config.toml`. You can override them per request (e.g., `/codex review --model gpt-5.4-mini --effort high`, `/codex rescue --model gpt-5.4 ...`, or natural language such as "用 gpt-5.4-mini 跑一次 codex review").
+**Custom Model & Reasoning Effort**: By default, `model` and `effort` are left unset to inherit `~/.codex/config.toml`. You can override them per request (e.g., `/codex adversarial --model gpt-5.4-mini --effort high`, `/codex review --model gpt-5.4-mini`, `/codex rescue --model gpt-5.4 ...`, or natural language such as "用 gpt-5.4-mini 跑一次 codex review"). Note: `effort` applies to `mode: "adversarial"` reviews and task/fork workflows (not standard `review/start`).
 
 ### Custom Subagents
 
-- `codex-rescue` (`model: flash`, `subagent: true`): thin wrapper around `codex_run` / `codex_task_start`, compatible with Antigravity `invoke_subagent(..., workspace="share")`.
+- `codex-rescue` (`model: flash`, `subagent: true`): thin wrapper around `codex_run` / `codex_task_start`, compatible with Antigravity `invoke_subagent(..., Workspace="share")`.
 - `codex-reviewer` (`model: flash`, `subagent: true`, `commandExecutionPolicy: off`): read-only reviewer routing to `codex_review`.
 
 ### MCP Tools (`codex-bridge_runtime`)

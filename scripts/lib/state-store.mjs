@@ -4,20 +4,63 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
+import { isProcessAlive } from "./process.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
 const STATE_VERSION = 1;
 const MAX_JOBS = 50;
 const MAX_DIFF_HASH_ENTRIES = 100;
-const DEFAULT_FALLBACK_ROOT = path.join(os.tmpdir(), "codex-bridge-agy");
+const LOCK_TIMEOUT_MS = 5_000;
+const STALE_LOCK_MS = 10_000;
+const CORRUPT_LOCK_GRACE_MS = 2_000;
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
 
 function nowIso() {
   return new Date().toISOString();
 }
 
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_ARRAY, 0, 0, Math.max(1, ms));
+}
+
+function getDefaultFallbackRoot() {
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : null;
+  const rawUser = uid ?? os.userInfo?.().username ?? process.env.USER ?? process.env.USERNAME ?? "user";
+  const safeUser = String(rawUser).replace(/[^a-zA-Z0-9._-]+/g, "_") || "user";
+  return path.join(os.tmpdir(), `codex-bridge-agy-${safeUser}`);
+}
+
 export function getPluginDataRoot() {
   const envDir = process.env.PLUGIN_DATA?.trim();
-  return envDir ? path.resolve(envDir) : DEFAULT_FALLBACK_ROOT;
+  return envDir ? path.resolve(envDir) : getDefaultFallbackRoot();
+}
+
+function ensurePluginDataRootDir() {
+  const isFallback = !process.env.PLUGIN_DATA?.trim();
+  const root = getPluginDataRoot();
+  fs.mkdirSync(root, { recursive: true, mode: isFallback ? 0o700 : 0o755 });
+  if (isFallback && process.platform !== "win32") {
+    try {
+      fs.chmodSync(root, 0o700);
+    } catch {
+      // Best-effort permission hardening on fallback tmp directory.
+    }
+  }
+  return root;
+}
+
+export function isJobOwnerDead(job) {
+  if (!job || !Number.isInteger(job.ownerPid) || job.ownerPid <= 0) {
+    return false;
+  }
+  return !isProcessAlive(job.ownerPid);
+}
+
+export function isJobActive(job) {
+  return (
+    (job?.status === "running" || job?.status === "awaiting_input") &&
+    !isJobOwnerDead(job)
+  );
 }
 
 export function getWorkspaceKey(cwd) {
@@ -65,16 +108,43 @@ function defaultState() {
 }
 
 export function ensureStateDir(cwd) {
+  ensurePluginDataRootDir();
   fs.mkdirSync(resolveJobsDir(cwd), { recursive: true });
+}
+
+function backupCorruptStateFile(stateFile, err) {
+  const backupPath = `${stateFile}.corrupt.${Date.now()}`;
+  try {
+    fs.renameSync(stateFile, backupPath);
+  } catch {
+    try {
+      fs.copyFileSync(stateFile, backupPath);
+    } catch {
+      // Best-effort preservation of corrupt state file.
+    }
+  }
+  process.stderr.write(
+    `[codex-bridge] Corrupt state file backed up to ${backupPath}: ${err instanceof Error ? err.message : String(err)}\n`
+  );
 }
 
 export function loadState(cwd) {
   const stateFile = resolveStateFile(cwd);
-  if (!fs.existsSync(stateFile)) {
-    return defaultState();
-  }
+  let raw;
   try {
-    const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    raw = fs.readFileSync(stateFile, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return defaultState();
+    }
+    throw err;
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new SyntaxError("State JSON root must be an object.");
+    }
     return {
       ...defaultState(),
       ...parsed,
@@ -88,41 +158,155 @@ export function loadState(cwd) {
           : {},
       jobs: Array.isArray(parsed.jobs) ? parsed.jobs : []
     };
-  } catch {
+  } catch (err) {
+    backupCorruptStateFile(stateFile, err);
     return defaultState();
+  }
+}
+
+function isLockStale(lockPath) {
+  let stat;
+  try {
+    stat = fs.statSync(lockPath);
+  } catch (err) {
+    return err?.code === "ENOENT";
+  }
+
+  const ageMs = Date.now() - stat.mtimeMs;
+  if (ageMs > STALE_LOCK_MS) {
+    return true;
+  }
+
+  try {
+    const content = fs.readFileSync(lockPath, "utf8").trim();
+    if (!content) {
+      return ageMs > CORRUPT_LOCK_GRACE_MS;
+    }
+    const parsed = JSON.parse(content);
+    if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+      return !isProcessAlive(parsed.pid);
+    }
+    return ageMs > CORRUPT_LOCK_GRACE_MS;
+  } catch {
+    return ageMs > CORRUPT_LOCK_GRACE_MS;
+  }
+}
+
+function withStateLock(cwd, fn) {
+  ensureStateDir(cwd);
+  const lockPath = path.join(resolveStateDir(cwd), ".state.lock");
+  const token = randomBytes(8).toString("hex");
+  const payload = JSON.stringify({ pid: process.pid, token, createdAt: Date.now() });
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+
+  let acquired = false;
+  let backoffMs = 5;
+
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, payload, "utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+    } catch (err) {
+      if (err?.code !== "EEXIST") {
+        throw err;
+      }
+      if (isLockStale(lockPath)) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // Another process may have already broken or released the lock.
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out acquiring state lock: ${lockPath}`);
+      }
+      sleepSync(backoffMs);
+      backoffMs = Math.min(25, backoffMs + 5);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      const current = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+      if (current?.token === token) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch {
+      // Lock already removed or unreadable.
+    }
   }
 }
 
 function atomicWriteJson(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore temporary file cleanup errors.
+    }
+    throw err;
+  }
+}
+
+function isStrictlyInsideDir(parentDir, targetPath) {
+  try {
+    const stat = fs.lstatSync(targetPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return false;
+    }
+    const realParent = fs.realpathSync(parentDir);
+    const realTarget = fs.realpathSync(targetPath);
+    const rel = path.relative(realParent, realTarget);
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
 }
 
 function pruneJobs(jobs, cwd) {
-  const sorted = [...jobs].sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
-  const kept = sorted.slice(0, MAX_JOBS);
-  const dropped = sorted.slice(MAX_JOBS);
+  const active = [];
+  const inactive = [];
+  for (const job of jobs) {
+    if (isJobActive(job)) {
+      active.push(job);
+    } else {
+      inactive.push(job);
+    }
+  }
+
+  inactive.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+  const inactiveBudget = Math.max(0, MAX_JOBS - active.length);
+  const keptInactive = inactive.slice(0, inactiveBudget);
+  const dropped = inactive.slice(inactiveBudget);
+
+  const jobsDir = resolveJobsDir(cwd);
   for (const job of dropped) {
-    if (job?.logPath && fs.existsSync(job.logPath)) {
+    const candidate = job?.logPath || (job?.jobId ? getJobLogPath(cwd, job.jobId) : null);
+    if (candidate && isStrictlyInsideDir(jobsDir, candidate)) {
       try {
-        fs.unlinkSync(job.logPath);
+        fs.unlinkSync(candidate);
       } catch {
         // Ignore stale log cleanup errors.
       }
-    } else if (job?.jobId) {
-      const p = getJobLogPath(cwd, job.jobId);
-      if (fs.existsSync(p)) {
-        try {
-          fs.unlinkSync(p);
-        } catch {
-          // Ignore stale log cleanup errors.
-        }
-      }
     }
   }
-  return kept;
+
+  return [...active, ...keptInactive].sort((a, b) =>
+    String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))
+  );
 }
 
 function pruneDiffHashes(map) {
@@ -134,7 +318,7 @@ function pruneDiffHashes(map) {
   return Object.fromEntries(sorted.slice(0, MAX_DIFF_HASH_ENTRIES));
 }
 
-export function saveState(cwd, nextState) {
+function saveStateUnlocked(cwd, nextState) {
   ensureStateDir(cwd);
   const normalized = {
     ...defaultState(),
@@ -151,39 +335,47 @@ export function saveState(cwd, nextState) {
   return normalized;
 }
 
+export function saveState(cwd, nextState) {
+  return withStateLock(cwd, () => saveStateUnlocked(cwd, nextState));
+}
+
 export function getConfig(cwd) {
   return loadState(cwd).config;
 }
 
 export function setConfig(cwd, patch) {
-  const state = loadState(cwd);
-  const next = saveState(cwd, {
-    ...state,
-    config: {
-      ...state.config,
-      ...patch
-    }
+  return withStateLock(cwd, () => {
+    const state = loadState(cwd);
+    const next = saveStateUnlocked(cwd, {
+      ...state,
+      config: {
+        ...state.config,
+        ...patch
+      }
+    });
+    return next.config;
   });
-  return next.config;
 }
 
 export function upsertJob(cwd, jobRecord) {
-  const state = loadState(cwd);
-  const timestamp = nowIso();
-  const idx = state.jobs.findIndex((j) => j.jobId === jobRecord.jobId);
-  const merged = {
-    ...(idx >= 0 ? state.jobs[idx] : { createdAt: timestamp }),
-    ...jobRecord,
-    updatedAt: timestamp
-  };
-  const jobs = [...state.jobs];
-  if (idx >= 0) {
-    jobs[idx] = merged;
-  } else {
-    jobs.unshift(merged);
-  }
-  saveState(cwd, { ...state, jobs });
-  return merged;
+  return withStateLock(cwd, () => {
+    const state = loadState(cwd);
+    const timestamp = nowIso();
+    const idx = state.jobs.findIndex((j) => j.jobId === jobRecord.jobId);
+    const merged = {
+      ...(idx >= 0 ? state.jobs[idx] : { createdAt: timestamp }),
+      ...jobRecord,
+      updatedAt: timestamp
+    };
+    const jobs = [...state.jobs];
+    if (idx >= 0) {
+      jobs[idx] = merged;
+    } else {
+      jobs.unshift(merged);
+    }
+    saveStateUnlocked(cwd, { ...state, jobs });
+    return merged;
+  });
 }
 
 export function listJobs(cwd) {
@@ -207,13 +399,15 @@ export function setLastReviewedDiffHash(cwd, conversationId, hash) {
   if (!conversationId || !hash) {
     return;
   }
-  const state = loadState(cwd);
-  saveState(cwd, {
-    ...state,
-    lastReviewedDiffHash: {
-      ...state.lastReviewedDiffHash,
-      [conversationId]: { hash, updatedAt: nowIso() }
-    }
+  withStateLock(cwd, () => {
+    const state = loadState(cwd);
+    saveStateUnlocked(cwd, {
+      ...state,
+      lastReviewedDiffHash: {
+        ...state.lastReviewedDiffHash,
+        [conversationId]: { hash, updatedAt: nowIso() }
+      }
+    });
   });
 }
 

@@ -13,20 +13,25 @@ import {
   getConfig,
   getJob,
   getJobLogPath,
+  isJobOwnerDead,
   listJobs,
   readLogTail,
   setConfig,
   upsertJob
 } from "./state-store.mjs";
 import { cancelTurn, collectTouchedFiles } from "./turn-capture.mjs";
-import { resolveWorkspaceRoot } from "./workspace.mjs";
+import { truncateUtf8Bytes } from "./utf8.mjs";
+import { canonicalizePath, resolveWorkspaceRoot } from "./workspace.mjs";
 import { createIsolatedWorktree, removeIsolatedWorktree } from "./worktree.mjs";
 
 const SERVICE_NAME = "antigravity_codex_bridge";
 const TASK_THREAD_PREFIX = "Codex Bridge Task";
 const MAX_RETURN_MESSAGE_BYTES = 16 * 1024;
+const RETURN_TRUNCATION_NOTICE = "\n\n[Output truncated at 16KB. Read full output from logPath.]";
 const MAX_WAIT_TIMEOUT_MS = 120_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
+const DEFAULT_INFERRED_COMPLETION_DELAY_MS = 1_500;
+const MAX_KNOWN_JOB_WORKSPACES = 200;
 const LIB_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = path.resolve(LIB_DIR, "../..");
 
@@ -44,19 +49,15 @@ function buildThreadName(prompt) {
 }
 
 function truncateReturnText(text, maxBytes = MAX_RETURN_MESSAGE_BYTES) {
-  const str = String(text ?? "");
-  if (Buffer.byteLength(str, "utf8") <= maxBytes) {
-    return { text: str, truncated: false };
+  return truncateUtf8Bytes(text, maxBytes, RETURN_TRUNCATION_NOTICE);
+}
+
+function assertThreadIdle(client, threadId) {
+  if (threadId && client.hasActiveCapture(threadId)) {
+    throw new Error(
+      `Thread ${threadId} already has an active turn. Wait for it to finish, steer it with \`codex_steer\`, or fork it with \`codex_thread_fork\`.`
+    );
   }
-  let end = Math.min(str.length, maxBytes);
-  while (end > 0 && Buffer.byteLength(str.slice(0, end), "utf8") > maxBytes - 120) {
-    end -= 128;
-  }
-  const clipped = str.slice(0, Math.max(0, end));
-  return {
-    text: `${clipped}\n\n[Output truncated at 16KB. Read full output from logPath.]`,
-    truncated: true
-  };
 }
 
 function isUnsupportedMethodError(error) {
@@ -88,23 +89,112 @@ function parseJsonSafe(raw) {
   }
 }
 
+function normalizePersistedJob(job) {
+  if (!job) {
+    return null;
+  }
+  if ((job.status === "running" || job.status === "awaiting_input") && isJobOwnerDead(job)) {
+    return {
+      ...job,
+      status: "stale",
+      phase: "stale",
+      pendingRequest: null,
+      error: job.error ?? `Owner process (pid ${job.ownerPid}) is no longer running.`
+    };
+  }
+  return job;
+}
+
+function normalizeUserInputAnswerMap(rawMap) {
+  const normalized = {};
+  for (const [questionId, value] of Object.entries(rawMap)) {
+    if (value && typeof value === "object" && !Array.isArray(value) && Array.isArray(value.answers)) {
+      normalized[questionId] = { answers: value.answers.map(String) };
+    } else if (Array.isArray(value)) {
+      normalized[questionId] = { answers: value.map(String) };
+    } else {
+      normalized[questionId] = { answers: [String(value)] };
+    }
+  }
+  return { answers: normalized };
+}
+
+function buildServerRequestResult(args, pending) {
+  if (args.result !== undefined && args.result !== null) {
+    return args.result;
+  }
+  if (args.decision !== undefined) {
+    return { decision: args.decision };
+  }
+  if (args.answers !== undefined && typeof args.answers === "object" && args.answers !== null && !Array.isArray(args.answers)) {
+    return normalizeUserInputAnswerMap(args.answers);
+  }
+  if (args.answer !== undefined) {
+    if (typeof args.answer === "object" && args.answer !== null && !Array.isArray(args.answer)) {
+      return normalizeUserInputAnswerMap(args.answer);
+    }
+    const questions = Array.isArray(pending?.params?.questions) ? pending.params.questions : [];
+    if (questions.length > 1) {
+      const ids = questions.map((q) => q?.id).filter(Boolean).join(", ");
+      throw new Error(
+        `This user-input request has ${questions.length} questions (${ids}). Pass \`answers\` as an object keyed by question ID.`
+      );
+    }
+    const questionId = questions[0]?.id ?? "default";
+    const values = Array.isArray(args.answer) ? args.answer.map(String) : [String(args.answer)];
+    return {
+      answers: {
+        [questionId]: { answers: values }
+      }
+    };
+  }
+  return {};
+}
+
 export class CodexJobManager {
   constructor(options = {}) {
     this.pluginRoot = options.pluginRoot ?? process.env.PLUGIN_ROOT ?? DEFAULT_PLUGIN_ROOT;
     this.codexBin = options.codexBin ?? null;
     this.allowedTranscriptRoots = options.allowedTranscriptRoots ?? [];
-    this.inferredCompletionDelayMs = options.inferredCompletionDelayMs ?? 250;
+    this.inferredCompletionDelayMs = options.inferredCompletionDelayMs ?? DEFAULT_INFERRED_COMPLETION_DELAY_MS;
 
     this.liveJobs = new Map(); // jobId -> LiveJob
     this.threadToJobId = new Map(); // threadId -> jobId
+    this.jobWorkspaceRoots = new Map(); // bounded LRU jobId -> workspaceRoot
     this.waiters = new Set(); // Set<() => void>
 
     this.pool = new WorkspaceAppServerPool({
       codexBin: this.codexBin,
       env: options.env ?? process.env,
       idleTtlMs: options.idleTtlMs,
-      onServerRequest: (req) => this.#handleIncomingServerRequest(req)
+      onServerRequest: (req) => this.#handleIncomingServerRequest(req),
+      onServerRequestResolved: (req) => this.#handleServerRequestResolved(req)
     });
+  }
+
+  #rememberJobWorkspace(jobId, workspaceRoot) {
+    if (!jobId || !workspaceRoot) {
+      return;
+    }
+    this.jobWorkspaceRoots.delete(jobId);
+    this.jobWorkspaceRoots.set(jobId, workspaceRoot);
+    while (this.jobWorkspaceRoots.size > MAX_KNOWN_JOB_WORKSPACES) {
+      const oldestKey = this.jobWorkspaceRoots.keys().next().value;
+      this.jobWorkspaceRoots.delete(oldestKey);
+    }
+  }
+
+  #resolveWorkspaceForJob(jobId, explicitCwd = null) {
+    if (explicitCwd) {
+      return resolveWorkspaceRoot(path.resolve(explicitCwd));
+    }
+    if (jobId && this.liveJobs.has(jobId)) {
+      return this.liveJobs.get(jobId).workspaceRoot;
+    }
+    if (jobId && this.jobWorkspaceRoots.has(jobId)) {
+      return this.jobWorkspaceRoots.get(jobId);
+    }
+    return resolveWorkspaceRoot(process.cwd());
   }
 
   #notifyWaiters() {
@@ -123,6 +213,30 @@ export class CodexJobManager {
         this.threadToJobId.delete(tid);
       }
     }
+  }
+
+  #finishLiveJob(live) {
+    const persisted = upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
+    this.#evictLiveJob(live);
+    this.#notifyWaiters();
+    return persisted;
+  }
+
+  #recordStartedTurnId(live, entry, turnRes) {
+    live.turnId = turnRes?.turn?.id ?? entry.capture.turnId ?? null;
+    if (live.turnId && !entry.capture.turnId) {
+      entry.capture.turnId = live.turnId;
+    }
+  }
+
+  #failLiveJobStart(live, entry, err, beforePersist = null) {
+    live.status = "failed";
+    live.error = err instanceof Error ? err.message : String(err);
+    live.completedAt = new Date().toISOString();
+    live.updatedAt = live.completedAt;
+    entry.cleanup();
+    beforePersist?.();
+    this.#finishLiveJob(live);
   }
 
   #handleIncomingServerRequest(req) {
@@ -144,6 +258,23 @@ export class CodexJobManager {
     this.#notifyWaiters();
   }
 
+  #handleServerRequestResolved(req) {
+    const live = req.jobId ? this.liveJobs.get(req.jobId) : null;
+    if (!live) {
+      return;
+    }
+    if (live.pendingRequest && live.pendingRequest.requestId === req.requestId) {
+      live.pendingRequest = null;
+      if (live.status === "awaiting_input") {
+        live.status = "running";
+      }
+      live.updatedAt = new Date().toISOString();
+      appendJobLog(live.logPath, `Server request resolved (${req.requestId})`);
+      upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
+      this.#notifyWaiters();
+    }
+  }
+
   #serializeJobRecord(live) {
     return {
       jobId: live.jobId,
@@ -152,6 +283,8 @@ export class CodexJobManager {
       status: live.status,
       phase: live.capture?.phase ?? live.phase ?? null,
       lastEvent: live.capture?.lastEvent ?? live.lastEvent ?? null,
+      ownerPid: live.ownerPid ?? process.pid,
+      ephemeral: Boolean(live.ephemeral),
       workspaceRoot: live.workspaceRoot,
       cwd: live.cwd,
       conversationId: live.conversationId ?? null,
@@ -230,7 +363,7 @@ export class CodexJobManager {
   }
 
   async setup(args = {}) {
-    const cwd = args.cwd || process.cwd();
+    const cwd = path.resolve(args.cwd || process.cwd());
     const workspaceRoot = resolveWorkspaceRoot(cwd);
 
     if (args.enableReviewGate === true && args.disableReviewGate === true) {
@@ -298,6 +431,10 @@ export class CodexJobManager {
   }
 
   async #ensureClient(workspaceRoot) {
+    const warm = this.pool.getAliveClient(workspaceRoot);
+    if (warm) {
+      return warm;
+    }
     const availability = getCodexAvailability(workspaceRoot, { codexBin: this.codexBin });
     if (!availability.available) {
       throw new Error(
@@ -315,7 +452,14 @@ export class CodexJobManager {
 
     if (!threadId && options.resumeLast) {
       const jobs = listJobs(stateWorkspaceRoot).filter(
-        (j) => j.kind === "task" && j.threadId && (!options.conversationId || j.conversationId === options.conversationId)
+        (j) =>
+          j.kind === "task" &&
+          j.threadId &&
+          !j.ephemeral &&
+          j.status !== "running" &&
+          j.status !== "awaiting_input" &&
+          !client.hasActiveCapture(j.threadId) &&
+          (!options.conversationId || j.conversationId === options.conversationId)
       );
       if (jobs[0]?.threadId) {
         threadId = jobs[0].threadId;
@@ -327,11 +471,14 @@ export class CodexJobManager {
           sourceKinds: ["appServer"],
           searchTerm: TASK_THREAD_PREFIX
         });
-        threadId = listed?.data?.[0]?.id ?? listed?.threads?.[0]?.id ?? null;
+        const candidates = listed?.data ?? listed?.threads ?? [];
+        const available = candidates.find((t) => t?.id && !t.ephemeral && !client.hasActiveCapture(t.id));
+        threadId = available?.id ?? null;
       }
     }
 
     if (threadId) {
+      assertThreadIdle(client, threadId);
       const resumed = await client.request("thread/resume", {
         threadId,
         cwd: targetCwd,
@@ -373,8 +520,8 @@ export class CodexJobManager {
   }
 
   async #launchTask(args = {}, { waitForCompletion = false } = {}) {
-    const rawCwd = args.cwd || process.cwd();
-    const workspaceRoot = resolveWorkspaceRoot(rawCwd);
+    const resolvedCwd = path.resolve(args.cwd || process.cwd());
+    const workspaceRoot = resolveWorkspaceRoot(resolvedCwd);
     const prompt = String(args.prompt ?? "").trim();
     if (!prompt) {
       throw new Error("`prompt` is required.");
@@ -387,17 +534,48 @@ export class CodexJobManager {
     const ephemeral = typeof args.ephemeral === "boolean" ? args.ephemeral : false;
 
     const client = await this.#ensureClient(workspaceRoot);
+    assertThreadIdle(client, args.threadId);
 
-    let effectiveCwd = rawCwd;
+    let effectiveCwd = resolvedCwd;
     let worktreePath = null;
     let branchName = null;
+    let concurrencyWarning = null;
 
     if (args.worktree === "create") {
       const wt = createIsolatedWorktree(workspaceRoot, jobId);
       effectiveCwd = wt.worktreePath;
       worktreePath = wt.worktreePath;
       branchName = wt.branchName;
+    } else if (sandbox === "workspace-write") {
+      const canonicalEffective = canonicalizePath(effectiveCwd);
+      const conflictingJobIds = [];
+      for (const other of this.liveJobs.values()) {
+        if (
+          other.kind === "task" &&
+          other.mode === "workspace-write" &&
+          (other.status === "running" || other.status === "awaiting_input") &&
+          canonicalizePath(other.cwd) === canonicalEffective
+        ) {
+          conflictingJobIds.push(other.jobId);
+        }
+      }
+      if (conflictingJobIds.length > 0) {
+        concurrencyWarning = `Concurrent workspace-write task(s) (${conflictingJobIds.join(", ")}) already active in ${effectiveCwd} without worktree isolation; pass \`worktree: "create"\` to avoid conflicting edits.`;
+      }
     }
+
+    const rollbackWorktree = () => {
+      if (!worktreePath) {
+        return;
+      }
+      try {
+        removeIsolatedWorktree(workspaceRoot, worktreePath, branchName);
+        worktreePath = null;
+        branchName = null;
+      } catch {
+        // Best-effort rollback of freshly created worktree.
+      }
+    };
 
     let threadId;
     try {
@@ -413,13 +591,7 @@ export class CodexJobManager {
         threadName: buildThreadName(prompt)
       });
     } catch (err) {
-      if (worktreePath) {
-        try {
-          removeIsolatedWorktree(workspaceRoot, worktreePath, branchName);
-        } catch {
-          // Best-effort rollback of freshly created worktree.
-        }
-      }
+      rollbackWorktree();
       throw err;
     }
 
@@ -429,6 +601,8 @@ export class CodexJobManager {
       kind: "task",
       mode: sandbox,
       status: "running",
+      ownerPid: process.pid,
+      ephemeral,
       workspaceRoot,
       cwd: effectiveCwd,
       conversationId: args.conversationId ?? null,
@@ -449,20 +623,31 @@ export class CodexJobManager {
       capture: null
     };
 
-    const entry = client.registerCapture(threadId, {
-      jobId,
-      approvalPolicy,
-      inferredCompletionDelayMs: this.inferredCompletionDelayMs,
-      onProgress: ({ message, phase }) => {
-        live.updatedAt = new Date().toISOString();
-        appendJobLog(logPath, `[${phase ?? "progress"}] ${message}`);
-      }
-    });
+    let entry;
+    try {
+      entry = client.registerCapture(threadId, {
+        jobId,
+        approvalPolicy,
+        inferredCompletionDelayMs: this.inferredCompletionDelayMs,
+        onProgress: ({ message, phase }) => {
+          live.updatedAt = new Date().toISOString();
+          appendJobLog(logPath, `[${phase ?? "progress"}] ${message}`);
+        }
+      });
+    } catch (err) {
+      rollbackWorktree();
+      throw err;
+    }
+
     live.capture = entry.capture;
     this.liveJobs.set(jobId, live);
     this.threadToJobId.set(threadId, jobId);
+    this.#rememberJobWorkspace(jobId, workspaceRoot);
 
     appendJobLog(logPath, `Started task job=${jobId} thread=${threadId} sandbox=${sandbox} cwd=${effectiveCwd}`);
+    if (concurrencyWarning) {
+      appendJobLog(logPath, `[warning] ${concurrencyWarning}`);
+    }
     upsertJob(workspaceRoot, this.#serializeJobRecord(live));
 
     try {
@@ -473,30 +658,15 @@ export class CodexJobManager {
         effort: args.effort ?? null,
         outputSchema: args.outputSchema ?? null
       });
-      live.turnId = turnRes?.turn?.id ?? entry.capture.turnId ?? null;
-      if (live.turnId && !entry.capture.turnId) {
-        entry.capture.turnId = live.turnId;
-      }
+      this.#recordStartedTurnId(live, entry, turnRes);
       live.updatedAt = new Date().toISOString();
       upsertJob(workspaceRoot, this.#serializeJobRecord(live));
     } catch (err) {
-      live.status = "failed";
-      live.error = err instanceof Error ? err.message : String(err);
-      live.completedAt = new Date().toISOString();
-      live.updatedAt = live.completedAt;
-      entry.cleanup();
-      if (worktreePath) {
-        try {
-          removeIsolatedWorktree(workspaceRoot, worktreePath, branchName);
-          live.worktreePath = null;
-          live.branchName = null;
-        } catch {
-          // Best-effort rollback of freshly created worktree.
-        }
-      }
-      upsertJob(workspaceRoot, this.#serializeJobRecord(live));
-      this.#evictLiveJob(live);
-      this.#notifyWaiters();
+      this.#failLiveJobStart(live, entry, err, () => {
+        rollbackWorktree();
+        live.worktreePath = worktreePath;
+        live.branchName = branchName;
+      });
       throw err;
     }
 
@@ -518,24 +688,25 @@ export class CodexJobManager {
           live.status = "cancelled";
         } else if (failed) {
           live.status = "failed";
-          live.error = state.error?.message ?? "Codex turn failed.";
+          live.error = state.error?.message ?? state.finalTurn?.error?.message ?? "Codex turn failed.";
         } else {
           live.status = "completed";
         }
       }
 
       appendJobLog(logPath, `Finished status=${live.status}\n${live.finalMessage}`);
-      const persisted = upsertJob(workspaceRoot, this.#serializeJobRecord(live));
-      this.#evictLiveJob(live);
-      this.#notifyWaiters();
-      return persisted;
+      return this.#finishLiveJob(live);
     });
 
     live.finalizePromise = finalizePromise;
 
     if (waitForCompletion) {
       const finished = await finalizePromise;
-      return this.#buildJobResultPayload(finished);
+      const payload = this.#buildJobResultPayload(finished);
+      if (concurrencyWarning) {
+        payload.warning = concurrencyWarning;
+      }
+      return payload;
     }
 
     return {
@@ -545,6 +716,7 @@ export class CodexJobManager {
       status: live.status,
       worktreePath: worktreePath ?? undefined,
       branchName: branchName ?? undefined,
+      warning: concurrencyWarning ?? undefined,
       logPath
     };
   }
@@ -558,8 +730,8 @@ export class CodexJobManager {
   }
 
   async runReview(args = {}) {
-    const rawCwd = args.cwd || process.cwd();
-    const workspaceRoot = ensureGitRepository(rawCwd);
+    const resolvedCwd = path.resolve(args.cwd || process.cwd());
+    const workspaceRoot = ensureGitRepository(resolvedCwd);
     const mode = args.mode === "adversarial" ? "adversarial" : "standard";
     const focus = String(args.focus ?? "").trim();
 
@@ -587,11 +759,14 @@ export class CodexJobManager {
       threadName: `Codex ${mode === "adversarial" ? "Adversarial " : ""}Review`
     });
 
+    const now = new Date().toISOString();
     const live = {
       jobId,
       kind: "review",
       mode,
       status: "running",
+      ownerPid: process.pid,
+      ephemeral: true,
       workspaceRoot,
       cwd: workspaceRoot,
       conversationId: args.conversationId ?? null,
@@ -600,7 +775,8 @@ export class CodexJobManager {
       turnId: null,
       logPath,
       client,
-      startedAt: new Date().toISOString(),
+      startedAt: now,
+      updatedAt: now,
       completedAt: null,
       filesChanged: [],
       finalMessage: null,
@@ -616,12 +792,14 @@ export class CodexJobManager {
       approvalPolicy: "never",
       inferredCompletionDelayMs: this.inferredCompletionDelayMs,
       onProgress: ({ message, phase }) => {
+        live.updatedAt = new Date().toISOString();
         appendJobLog(logPath, `[${phase ?? "review"}] ${message}`);
       }
     });
     live.capture = entry.capture;
     this.liveJobs.set(jobId, live);
     this.threadToJobId.set(sourceThreadId, jobId);
+    this.#rememberJobWorkspace(jobId, workspaceRoot);
 
     appendJobLog(logPath, `Started ${mode} review job=${jobId} thread=${sourceThreadId} target=${target.label}`);
     upsertJob(workspaceRoot, this.#serializeJobRecord(live));
@@ -649,10 +827,7 @@ export class CodexJobManager {
             }
           }
         );
-        live.turnId = res?.turn?.id ?? entry.capture.turnId ?? null;
-        if (live.turnId && !entry.capture.turnId) {
-          entry.capture.turnId = live.turnId;
-        }
+        this.#recordStartedTurnId(live, entry, res);
       } else {
         const schema = readJsonSchema(this.pluginRoot, "review-output.schema.json");
         const template = loadPromptTemplate(this.pluginRoot, "adversarial-review");
@@ -670,68 +845,63 @@ export class CodexJobManager {
           effort: args.effort ?? null,
           outputSchema: schema
         });
-        live.turnId = res?.turn?.id ?? entry.capture.turnId ?? null;
-        if (live.turnId && !entry.capture.turnId) {
-          entry.capture.turnId = live.turnId;
-        }
+        this.#recordStartedTurnId(live, entry, res);
       }
       live.updatedAt = new Date().toISOString();
       upsertJob(workspaceRoot, this.#serializeJobRecord(live));
     } catch (err) {
-      live.status = "failed";
-      live.error = err instanceof Error ? err.message : String(err);
-      live.completedAt = new Date().toISOString();
-      live.updatedAt = live.completedAt;
-      entry.cleanup();
-      upsertJob(workspaceRoot, this.#serializeJobRecord(live));
-      this.#evictLiveJob(live);
-      this.#notifyWaiters();
+      this.#failLiveJobStart(live, entry, err);
       throw err;
     }
 
-    const state = await entry.capture.completion;
-    live.turnId = state.turnId ?? live.turnId;
-    live.completedAt = new Date().toISOString();
-    live.updatedAt = live.completedAt;
-    live.reviewText = state.reviewText || "";
-    live.finalMessage = state.lastAgentMessage || "";
+    const finalizePromise = entry.capture.completion.then((state) => {
+      live.turnId = state.turnId ?? live.turnId;
+      live.completedAt = new Date().toISOString();
+      live.updatedAt = live.completedAt;
+      live.reviewText = state.reviewText || "";
+      live.finalMessage = state.lastAgentMessage || "";
 
-    if (mode === "adversarial") {
-      live.structuredReview = parseJsonSafe(live.finalMessage);
-    }
-
-    const failed = state.finalTurn?.status === "failed" || Boolean(state.error);
-    if (live.status !== "cancelled") {
-      live.status = failed ? "failed" : "completed";
-      if (failed) {
-        live.error = state.error?.message ?? "Codex review failed.";
+      if (mode === "adversarial") {
+        live.structuredReview = parseJsonSafe(live.finalMessage);
       }
-    }
 
-    appendJobLog(logPath, `Finished review status=${live.status}\n${live.reviewText || live.finalMessage}`);
-    const persisted = upsertJob(workspaceRoot, this.#serializeJobRecord(live));
-    this.#evictLiveJob(live);
-    this.#notifyWaiters();
+      const failed = state.finalTurn?.status === "failed" || Boolean(state.error);
+      if (live.status !== "cancelled") {
+        live.status = failed ? "failed" : "completed";
+        if (failed) {
+          live.error = state.error?.message ?? state.finalTurn?.error?.message ?? "Codex review failed.";
+        }
+      }
+
+      appendJobLog(logPath, `Finished review status=${live.status}\n${live.reviewText || live.finalMessage}`);
+      return this.#finishLiveJob(live);
+    });
+
+    live.finalizePromise = finalizePromise;
+    const persisted = await finalizePromise;
     return this.#buildJobResultPayload(persisted);
   }
 
   getStatus(args = {}) {
-    const cwd = args.cwd || process.cwd();
-    const workspaceRoot = resolveWorkspaceRoot(cwd);
-
     if (args.jobId) {
       const live = this.liveJobs.get(args.jobId);
-      const record = live ? this.#serializeJobRecord(live) : getJob(workspaceRoot, args.jobId);
+      const lookupRoot = this.#resolveWorkspaceForJob(args.jobId, args.cwd ?? null);
+      const record = live
+        ? this.#serializeJobRecord(live)
+        : normalizePersistedJob(getJob(lookupRoot, args.jobId));
       if (!record) {
         throw new Error(`Job not found: ${args.jobId}`);
       }
       return this.#buildJobResultPayload(record, Number(args.includeRawLogTailLines) || 0);
     }
 
+    const cwd = path.resolve(args.cwd || process.cwd());
+    const workspaceRoot = resolveWorkspaceRoot(cwd);
+
     const persisted = listJobs(workspaceRoot);
     const mergedMap = new Map();
     for (const job of persisted) {
-      mergedMap.set(job.jobId, job);
+      mergedMap.set(job.jobId, normalizePersistedJob(job));
     }
     for (const live of this.liveJobs.values()) {
       if (live.workspaceRoot === workspaceRoot) {
@@ -784,8 +954,7 @@ export class CodexJobManager {
       throw new Error("`jobIds` must be a non-empty array.");
     }
 
-    const cwd = args.cwd || process.cwd();
-    const workspaceRoot = resolveWorkspaceRoot(cwd);
+    const explicitCwd = args.cwd ? path.resolve(args.cwd) : null;
     const waitMode = args.waitMode === "all" ? "all" : "any";
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -801,7 +970,8 @@ export class CodexJobManager {
 
       for (const id of jobIds) {
         const live = this.liveJobs.get(id);
-        const rec = live ? this.#serializeJobRecord(live) : getJob(workspaceRoot, id);
+        const lookupRoot = this.#resolveWorkspaceForJob(id, explicitCwd);
+        const rec = live ? this.#serializeJobRecord(live) : normalizePersistedJob(getJob(lookupRoot, id));
         if (!rec) {
           completed.push({ jobId: id, status: "not_found", error: `Unknown jobId: ${id}` });
           continue;
@@ -923,12 +1093,13 @@ export class CodexJobManager {
 
   async interruptJob(args = {}) {
     const live = this.#resolveLiveJob(args);
-    const cwd = args.cwd || live?.workspaceRoot || process.cwd();
-    const workspaceRoot = resolveWorkspaceRoot(cwd);
+    const workspaceRoot = this.#resolveWorkspaceForJob(args.jobId ?? live?.jobId ?? null, args.cwd ?? null);
 
     if (live) {
       live.status = "cancelled";
+      live.pendingRequest = null;
       live.completedAt = new Date().toISOString();
+      live.updatedAt = live.completedAt;
       if (live.threadId && live.turnId && !live.client.closed) {
         try {
           await live.client.request("turn/interrupt", {
@@ -945,11 +1116,13 @@ export class CodexJobManager {
       if (args.cleanupWorktree && live.worktreePath) {
         const res = removeIsolatedWorktree(live.workspaceRoot, live.worktreePath, live.branchName);
         worktreeCleaned = res.removed;
+        if (worktreeCleaned) {
+          live.worktreePath = null;
+          live.branchName = null;
+        }
       }
 
-      upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
-      this.#evictLiveJob(live);
-      this.#notifyWaiters();
+      this.#finishLiveJob(live);
       return {
         ok: true,
         jobId: live.jobId,
@@ -959,7 +1132,7 @@ export class CodexJobManager {
       };
     }
 
-    // Fallback: cleanup worktree for an already-persisted job.
+    // Fallback: cancel stale/persisted active job and/or clean up worktree.
     const persisted = args.jobId ? getJob(workspaceRoot, args.jobId) : null;
     if (!persisted) {
       throw new Error("No matching active or persisted job found to interrupt.");
@@ -971,11 +1144,36 @@ export class CodexJobManager {
       worktreeCleaned = res.removed;
     }
 
+    const wasActive =
+      persisted.status === "running" ||
+      persisted.status === "awaiting_input" ||
+      persisted.status === "queued" ||
+      isJobOwnerDead(persisted);
+
+    let finalRecord = persisted;
+    if (wasActive || worktreeCleaned) {
+      const nextPatch = {
+        ...persisted
+      };
+      if (wasActive) {
+        nextPatch.status = "cancelled";
+        nextPatch.phase = "cancelled";
+        nextPatch.lastEvent = "Cancelled via codex_interrupt.";
+        nextPatch.pendingRequest = null;
+        nextPatch.completedAt = persisted.completedAt ?? new Date().toISOString();
+      }
+      if (worktreeCleaned) {
+        nextPatch.worktreePath = null;
+        nextPatch.branchName = null;
+      }
+      finalRecord = upsertJob(workspaceRoot, nextPatch);
+    }
+
     return {
       ok: true,
-      jobId: persisted.jobId,
-      threadId: persisted.threadId,
-      status: persisted.status,
+      jobId: finalRecord.jobId,
+      threadId: finalRecord.threadId,
+      status: finalRecord.status,
       worktreeCleaned
     };
   }
@@ -989,20 +1187,26 @@ export class CodexJobManager {
       throw new Error("`requestId` is required.");
     }
 
-    const resultPayload =
-      args.result ??
-      (args.decision !== undefined
-        ? { decision: args.decision }
-        : args.answer !== undefined
-          ? { answers: args.answer }
-          : {});
+    const pending = live.client.getPendingServerRequest(args.requestId);
+    if (!pending) {
+      throw new Error(`No pending server request found for requestId=${args.requestId}.`);
+    }
+    if (pending.jobId !== live.jobId) {
+      throw new Error(
+        `Server request ${args.requestId} belongs to job ${pending.jobId ?? "unknown"}, not ${live.jobId}.`
+      );
+    }
+
+    const resultPayload = buildServerRequestResult(args, pending);
     live.client.respondToServerRequest(args.requestId, {
       result: resultPayload,
-      error: args.error ?? null
+      error: args.error ?? null,
+      expectedJobId: live.jobId
     });
 
     live.status = "running";
     live.pendingRequest = null;
+    live.updatedAt = new Date().toISOString();
     appendJobLog(live.logPath, `[respond] Sent response for ${args.requestId}`);
     upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
     this.#notifyWaiters();
@@ -1019,7 +1223,12 @@ export class CodexJobManager {
     if (!args.threadId) {
       throw new Error("`threadId` is required.");
     }
-    const cwd = args.cwd || process.cwd();
+    if (args.worktree === "create" && !args.prompt?.trim()) {
+      throw new Error(
+        "`worktree: \"create\"` on `codex_thread_fork` requires `prompt` so the isolated worktree is owned by a tracked task job."
+      );
+    }
+    const cwd = path.resolve(args.cwd || process.cwd());
     const workspaceRoot = resolveWorkspaceRoot(cwd);
     const client = await this.#ensureClient(workspaceRoot);
 
@@ -1056,7 +1265,8 @@ export class CodexJobManager {
         ok: true,
         newThreadId,
         jobId: started.jobId,
-        worktreePath: started.worktreePath
+        worktreePath: started.worktreePath,
+        warning: started.warning
       };
     }
 
@@ -1067,7 +1277,7 @@ export class CodexJobManager {
   }
 
   async transferSession(args = {}) {
-    const cwd = args.cwd || process.cwd();
+    const cwd = path.resolve(args.cwd || process.cwd());
     const workspaceRoot = resolveWorkspaceRoot(cwd);
     const handoff = await extractAntigravityHandoff(workspaceRoot, args.transcriptPath, {
       focus: args.focus,
@@ -1100,6 +1310,15 @@ export class CodexJobManager {
   }
 
   async close() {
+    const finalizers = [];
+    for (const live of this.liveJobs.values()) {
+      if (live.finalizePromise) {
+        finalizers.push(live.finalizePromise);
+      }
+    }
     await this.pool.closeAll();
+    if (finalizers.length > 0) {
+      await Promise.allSettled(finalizers);
+    }
   }
 }

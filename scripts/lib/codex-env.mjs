@@ -27,14 +27,27 @@ function isExecutableFile(filePath) {
   }
 }
 
+function compareSemverDesc(a, b) {
+  const parse = (ver) =>
+    String(ver)
+      .replace(/^v/i, "")
+      .split(/[.-]/)
+      .slice(0, 3)
+      .map((part) => Number.parseInt(part, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pb[i] !== pa[i]) {
+      return pb[i] - pa[i];
+    }
+  }
+  return String(b).localeCompare(String(a));
+}
+
 function collectCandidatePaths() {
   const home = os.homedir();
   const exe = process.platform === "win32" ? "codex.exe" : "codex";
   const candidates = [];
-
-  if (process.env.CODEX_BIN?.trim()) {
-    candidates.push(process.env.CODEX_BIN.trim());
-  }
 
   const pathDirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
   for (const dir of pathDirs) {
@@ -63,7 +76,7 @@ function collectCandidatePaths() {
   const nvmDir = path.join(home, ".nvm", "versions", "node");
   if (fs.existsSync(nvmDir)) {
     try {
-      const versions = fs.readdirSync(nvmDir).sort().reverse();
+      const versions = fs.readdirSync(nvmDir).sort(compareSemverDesc);
       for (const ver of versions.slice(0, 5)) {
         candidates.push(path.join(nvmDir, ver, "bin", exe));
       }
@@ -76,9 +89,12 @@ function collectCandidatePaths() {
 }
 
 export function resolveCodexBinary(overridePath = null) {
-  if (overridePath?.trim()) {
-    const explicit = path.resolve(overridePath.trim());
-    return isExecutableFile(explicit) ? explicit : overridePath.trim();
+  for (const raw of [overridePath, process.env.CODEX_BIN]) {
+    const candidate = typeof raw === "string" ? raw.trim() : "";
+    if (candidate) {
+      const resolved = path.resolve(candidate);
+      return isExecutableFile(resolved) ? resolved : candidate;
+    }
   }
 
   for (const candidate of collectCandidatePaths()) {
@@ -143,49 +159,32 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
       ? config.model_reasoning_effort.trim()
       : null;
   const providerLabel = BUILTIN_PROVIDER_LABELS.get(providerId) ?? providerId ?? "The active provider";
+  const result = (loggedIn, authMethod, detail, provider = providerId) => ({
+    loggedIn,
+    authMethod,
+    provider,
+    defaultModel,
+    defaultReasoningEffort,
+    detail
+  });
 
   if (account?.type === "chatgpt") {
     const email = typeof account.email === "string" && account.email.trim() ? account.email.trim() : null;
-    return {
-      loggedIn: true,
-      authMethod: "chatgpt",
-      provider: providerId,
-      defaultModel,
-      defaultReasoningEffort,
-      detail: email ? `ChatGPT login active for ${email}` : "ChatGPT login active"
-    };
+    return result(true, "chatgpt", email ? `ChatGPT login active for ${email}` : "ChatGPT login active");
   }
-
   if (account?.type === "apiKey") {
-    return {
-      loggedIn: true,
-      authMethod: "apiKey",
-      provider: providerId,
-      defaultModel,
-      defaultReasoningEffort,
-      detail: "API key configured"
-    };
+    return result(true, "apiKey", "API key configured");
   }
-
+  if (account?.type === "amazonBedrock") {
+    return result(true, "amazonBedrock", "Amazon Bedrock credentials configured", providerId ?? "amazon-bedrock");
+  }
+  if (account?.type === "gcp") {
+    return result(true, "gcp", "Google Cloud (GCP) credentials configured", providerId ?? "gcp");
+  }
   if (requiresOpenaiAuth === false) {
-    return {
-      loggedIn: true,
-      authMethod: "provider",
-      provider: providerId,
-      defaultModel,
-      defaultReasoningEffort,
-      detail: `${providerLabel} is configured without OpenAI login`
-    };
+    return result(true, "provider", `${providerLabel} is configured without OpenAI login`);
   }
-
-  return {
-    loggedIn: false,
-    authMethod: null,
-    provider: providerId,
-    defaultModel,
-    defaultReasoningEffort,
-    detail: `${providerLabel} requires authentication; run \`codex login\`.`
-  };
+  return result(false, null, `${providerLabel} requires authentication; run \`codex login\`.`);
 }
 
 export async function getCodexAuthStatusFromClient(client, cwd) {

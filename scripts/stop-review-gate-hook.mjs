@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -8,10 +7,13 @@ import { fileURLToPath } from "node:url";
 import { MuxAppServerClient } from "./lib/app-server-mux.mjs";
 import { getCodexAvailability } from "./lib/codex-env.mjs";
 import { computeWorkingTreeFingerprint, ensureGitRepository } from "./lib/git.mjs";
+import { readHookInput, writeHookOutput } from "./lib/hooks.mjs";
+import { isMainModule } from "./lib/process.mjs";
 import { interpolateTemplate, loadPromptTemplate } from "./lib/prompts.mjs";
 import {
   getConfig,
   getLastReviewedDiffHash,
+  isJobActive,
   listJobs,
   setLastReviewedDiffHash
 } from "./lib/state-store.mjs";
@@ -19,17 +21,11 @@ import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(SCRIPT_DIR, "..");
+const DEFAULT_STOP_REVIEW_TIMEOUT_MS = 90_000;
 
-function readHookInput() {
-  const raw = fs.readFileSync(0, "utf8").trim();
-  if (!raw) {
-    return {};
-  }
-  return JSON.parse(raw);
-}
-
-function emit(payload) {
-  process.stdout.write(`${JSON.stringify(payload)}\n`);
+function getStopReviewTimeoutMs() {
+  const raw = Number(process.env.CODEX_STOP_GATE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_REVIEW_TIMEOUT_MS;
 }
 
 export function parseStopReviewOutput(rawOutput) {
@@ -56,11 +52,32 @@ export function parseStopReviewOutput(rawOutput) {
   };
 }
 
-async function runEphemeralStopReview(workspaceRoot, input) {
-  const client = await MuxAppServerClient.connect(workspaceRoot, {
-    codexBin: process.env.CODEX_BIN ?? null
-  });
+async function runEphemeralStopReview(workspaceRoot, input, codexBin) {
+  const timeoutMs = getStopReviewTimeoutMs();
+  let client = null;
+  let timeoutTimer = null;
+
+  const handleSignal = (signal) => {
+    const active = client;
+    client = null;
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    if (active) {
+      active.close().catch(() => {});
+    }
+    process.stderr.write(`[codex-bridge] Stop review gate interrupted by ${signal}.\n`);
+    process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+  };
+
+  process.once("SIGINT", handleSignal);
+  process.once("SIGTERM", handleSignal);
+
   try {
+    client = await MuxAppServerClient.connect(workspaceRoot, {
+      codexBin
+    });
     const started = await client.request("thread/start", {
       cwd: workspaceRoot,
       model: null,
@@ -76,9 +93,9 @@ async function runEphemeralStopReview(workspaceRoot, input) {
 
     const template = loadPromptTemplate(PLUGIN_ROOT, "stop-review-gate");
     const lastUserInput = String(input.lastUserInput ?? "").trim();
-    const responseBlock = lastUserInput ? `Latest user request:\n${lastUserInput}` : "";
+    const requestBlock = lastUserInput ? `Latest user request:\n${lastUserInput}` : "";
     const prompt = interpolateTemplate(template, {
-      HOST_RESPONSE_BLOCK: responseBlock
+      USER_REQUEST_BLOCK: requestBlock
     });
 
     const entry = client.registerCapture(threadId, {
@@ -94,13 +111,32 @@ async function runEphemeralStopReview(workspaceRoot, input) {
       outputSchema: null
     });
 
-    const state = await entry.capture.completion;
+    const state = await Promise.race([
+      entry.capture.completion,
+      new Promise((_resolve, reject) => {
+        timeoutTimer = setTimeout(() => {
+          timeoutTimer = null;
+          reject(new Error(`Stop-gate review timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+        timeoutTimer.unref?.();
+      })
+    ]);
     if (state.error || state.finalTurn?.status === "failed") {
       throw new Error(state.error?.message ?? "Stop-gate review turn failed.");
     }
     return parseStopReviewOutput(state.lastAgentMessage);
   } finally {
-    await client.close().catch(() => {});
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    process.off("SIGINT", handleSignal);
+    process.off("SIGTERM", handleSignal);
+    if (client) {
+      const active = client;
+      client = null;
+      await active.close().catch(() => {});
+    }
   }
 }
 
@@ -109,7 +145,7 @@ async function main() {
 
   // 1. Short-circuit on any abnormal termination.
   if (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") {
-    emit({});
+    writeHookOutput({});
     return;
   }
 
@@ -121,12 +157,10 @@ async function main() {
   // 2. Optionally keep agent alive while jobs strictly belonging to THIS conversation are running.
   if (config.blockStopWhileJobsRunning && conversationId) {
     const activeJob = listJobs(workspaceRoot).find(
-      (job) =>
-        job.conversationId === conversationId &&
-        (job.status === "running" || job.status === "awaiting_input")
+      (job) => job.conversationId === conversationId && isJobActive(job)
     );
     if (activeJob) {
-      emit({
+      writeHookOutput({
         decision: "continue",
         reason: `Codex background job ${activeJob.jobId} (${activeJob.status}) for this conversation is still active. Wait for completion or cancel with /codex cancel.`
       });
@@ -136,7 +170,7 @@ async function main() {
 
   // 3. Opt-in gate disabled -> immediate allow.
   if (!config.stopReviewGate) {
-    emit({});
+    writeHookOutput({});
     return;
   }
 
@@ -146,28 +180,29 @@ async function main() {
     ensureGitRepository(workspaceRoot);
     diffHash = computeWorkingTreeFingerprint(workspaceRoot);
   } catch {
-    emit({});
+    writeHookOutput({});
     return;
   }
 
   if (!diffHash) {
-    emit({});
+    writeHookOutput({});
     return;
   }
 
   if (input.continuationActive && conversationId) {
     const previousHash = getLastReviewedDiffHash(workspaceRoot, conversationId);
     if (previousHash === diffHash) {
-      emit({});
+      writeHookOutput({});
       return;
     }
   }
 
   // 5. Verify Codex availability before blocking.
-  const availability = getCodexAvailability(workspaceRoot);
+  const codexBin = process.env.CODEX_BIN?.trim() || null;
+  const availability = getCodexAvailability(workspaceRoot, { codexBin });
   if (!availability.available) {
     process.stderr.write(`[codex-bridge] Stop review gate skipped: ${availability.detail}\n`);
-    emit(
+    writeHookOutput(
       config.strictStopGate
         ? {
             decision: "continue",
@@ -179,22 +214,22 @@ async function main() {
   }
 
   try {
-    const verdict = await runEphemeralStopReview(workspaceRoot, input);
+    const verdict = await runEphemeralStopReview(workspaceRoot, input, codexBin);
     if (conversationId) {
       setLastReviewedDiffHash(workspaceRoot, conversationId, diffHash);
     }
     if (verdict.ok) {
-      emit({});
+      writeHookOutput({});
       return;
     }
-    emit({
+    writeHookOutput({
       decision: "continue",
       reason: `Codex stop-time review found issues to address before stopping: ${verdict.reason}`
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[codex-bridge] Stop review gate error: ${detail}\n`);
-    emit(
+    writeHookOutput(
       config.strictStopGate
         ? {
             decision: "continue",
@@ -205,7 +240,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`[codex-bridge] Fatal stop hook error: ${err instanceof Error ? err.message : String(err)}\n`);
-  emit({});
-});
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    process.stderr.write(`[codex-bridge] Fatal stop hook error: ${err instanceof Error ? err.message : String(err)}\n`);
+    writeHookOutput({});
+  });
+}
