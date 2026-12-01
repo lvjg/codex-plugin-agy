@@ -1,11 +1,3 @@
----
-name: codex-prompting
-description: >-
-  Structure clear, high-signal task prompts for local OpenAI Codex subagents.
-  Use when shaping a complex debugging, refactoring, or verification brief
-  before calling codex_run or codex_task_start.
----
-
 # Codex Prompting Guidelines
 
 When tightening a prompt for Codex, preserve the user's goal and constraints while making execution unambiguous:

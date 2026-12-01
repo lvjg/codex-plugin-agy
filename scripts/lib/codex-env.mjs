@@ -137,6 +137,11 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
   const providerId = typeof config?.model_provider === "string" && config.model_provider.trim()
     ? config.model_provider.trim()
     : null;
+  const defaultModel = typeof config?.model === "string" && config.model.trim() ? config.model.trim() : null;
+  const defaultReasoningEffort =
+    typeof config?.model_reasoning_effort === "string" && config.model_reasoning_effort.trim()
+      ? config.model_reasoning_effort.trim()
+      : null;
   const providerLabel = BUILTIN_PROVIDER_LABELS.get(providerId) ?? providerId ?? "The active provider";
 
   if (account?.type === "chatgpt") {
@@ -145,6 +150,8 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
       loggedIn: true,
       authMethod: "chatgpt",
       provider: providerId,
+      defaultModel,
+      defaultReasoningEffort,
       detail: email ? `ChatGPT login active for ${email}` : "ChatGPT login active"
     };
   }
@@ -154,6 +161,8 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
       loggedIn: true,
       authMethod: "apiKey",
       provider: providerId,
+      defaultModel,
+      defaultReasoningEffort,
       detail: "API key configured"
     };
   }
@@ -163,6 +172,8 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
       loggedIn: true,
       authMethod: "provider",
       provider: providerId,
+      defaultModel,
+      defaultReasoningEffort,
       detail: `${providerLabel} is configured without OpenAI login`
     };
   }
@@ -171,6 +182,8 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
     loggedIn: false,
     authMethod: null,
     provider: providerId,
+    defaultModel,
+    defaultReasoningEffort,
     detail: `${providerLabel} requires authentication; run \`codex login\`.`
   };
 }

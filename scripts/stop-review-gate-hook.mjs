@@ -128,7 +128,7 @@ async function main() {
     if (activeJob) {
       emit({
         decision: "continue",
-        reason: `Codex background job ${activeJob.jobId} (${activeJob.status}) for this conversation is still active. Wait for completion or cancel with /codex-cancel.`
+        reason: `Codex background job ${activeJob.jobId} (${activeJob.status}) for this conversation is still active. Wait for completion or cancel with /codex cancel.`
       });
       return;
     }

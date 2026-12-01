@@ -41,22 +41,23 @@ Update to the latest version from GitHub (replaces the existing installation in 
 agy plugin install https://github.com/lvjg/codex-plugin-agy
 ```
 
-After installation, run `/codex-setup` inside Antigravity to verify your local `codex` binary, authentication, and workspace stop-gate settings.
+After installation, run `/codex setup` inside Antigravity to verify your local `codex` binary, default model, authentication, and workspace stop-gate settings.
 
 ## Included Components
 
-### Skills (Slash Commands)
+### Unified Router Skill (`/codex`)
 
-| Command | Purpose |
-| :--- | :--- |
-| `/codex-review` | Standard read-only Codex review (`review/start`) on working tree or branch diff |
-| `/codex-adversarial-review` | Structured adversarial review (`review-output.schema.json`) with optional custom focus |
-| `/codex-rescue` | Hand off debugging or implementation to a persistent Codex thread (`ephemeral: false`) |
-| `/codex-status` | List active/recent Codex jobs or inspect a specific `jobId` result and log tail |
-| `/codex-cancel` | Interrupt a running turn (`turn/interrupt`) and optionally remove isolated worktrees |
-| `/codex-setup` | Check CLI/auth health and toggle workspace `stopReviewGate` |
-| `/codex-transfer` | Compress and transfer an Antigravity `transcript.jsonl` into a resumable Codex thread |
-| `codex-prompting` | Reference skill for shaping clear prompts for Codex subagents |
+`codex-bridge` registers a single router skill (`skills/codex/SKILL.md`) that keeps `<skills>` and the `/` menu minimal and loads only the matched guide from `skills/codex/references/` on demand:
+
+| Subcommand / Intent | Reference | Purpose |
+| :--- | :--- | :--- |
+| `/codex review` / `/codex adversarial` | `references/review.md` | Standard read-only review (`review/start`) or structured adversarial audit (`review-output.schema.json`) |
+| `/codex rescue` / `steer` / `fork` | `references/rescue.md` + `references/prompting.md` | Hand off debugging/implementation to a persistent Codex thread (`ephemeral: false`), steer mid-flight, or fork a thread |
+| `/codex status` / `/codex cancel` | `references/jobs.md` | Inspect active/recent jobs, fetch output/log tails, or interrupt a running turn and clean up worktrees |
+| `/codex setup` | `references/setup.md` | Check CLI/auth health, active default model, and toggle workspace `stopReviewGate` |
+| `/codex transfer` | `references/transfer.md` | Compress and transfer an Antigravity `transcript.jsonl` into a resumable Codex thread |
+
+**Custom Model & Reasoning Effort**: By default, `model` and `effort` are left unset to inherit `~/.codex/config.toml`. You can override them per request (e.g., `/codex review --model gpt-5.4-mini --effort high`, `/codex rescue --model gpt-5.4 ...`, or natural language such as "用 gpt-5.4-mini 跑一次 codex review").
 
 ### Custom Subagents
 

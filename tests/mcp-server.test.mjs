@@ -83,6 +83,8 @@ test("stdio MCP server handles initialize, tools/list, tools/call, and clean EOF
     assert.equal(setup.result.isError, false);
     assert.equal(setup.result.structuredContent.available, true);
     assert.equal(setup.result.structuredContent.authenticated, true);
+    assert.equal(setup.result.structuredContent.defaultModel, "gpt-5.4");
+    assert.equal(setup.result.structuredContent.defaultReasoningEffort, "medium");
 
     const runRes = await rpc("tools/call", {
       name: "codex_run",

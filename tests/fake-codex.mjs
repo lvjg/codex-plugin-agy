@@ -53,7 +53,7 @@ function handleRequest(msg) {
       return;
 
     case "config/read":
-      sendResult(id, { config: { model_provider: "openai" } });
+      sendResult(id, { config: { model_provider: "openai", model: "gpt-5.4", model_reasoning_effort: "medium" } });
       return;
 
     case "thread/start": {

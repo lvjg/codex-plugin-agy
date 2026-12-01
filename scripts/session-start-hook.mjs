@@ -32,7 +32,7 @@ function main() {
     const config = getConfig(workspaceRoot);
     if (config.stopReviewGate) {
       lines.push(
-        "[codex-bridge] Stop-time Codex review gate is enabled for this workspace. Use /codex-setup to disable it if not needed."
+        "[codex-bridge] Stop-time Codex review gate is enabled for this workspace. Use /codex setup to disable it if not needed."
       );
     }
   } catch {

@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "codex-bridge",
   "displayName": "Codex",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Delegate code reviews, adversarial audits, and autonomous coding tasks to local OpenAI Codex threads via app-server.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

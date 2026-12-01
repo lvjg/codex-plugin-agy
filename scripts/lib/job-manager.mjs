@@ -286,6 +286,8 @@ export class CodexJobManager {
       authenticated: auth.loggedIn,
       authMethod: auth.authMethod,
       provider: auth.provider,
+      defaultModel: auth.defaultModel ?? null,
+      defaultReasoningEffort: auth.defaultReasoningEffort ?? null,
       capabilities: {
         steer: "probed_on_call",
         fork: "probed_on_call"
@@ -299,7 +301,7 @@ export class CodexJobManager {
     const availability = getCodexAvailability(workspaceRoot, { codexBin: this.codexBin });
     if (!availability.available) {
       throw new Error(
-        `${availability.detail} Run /codex-setup after installing Codex CLI.`
+        `${availability.detail} Run /codex setup after installing Codex CLI.`
       );
     }
     return this.pool.getClient(workspaceRoot);
@@ -1025,7 +1027,8 @@ export class CodexJobManager {
     try {
       const forked = await client.request("thread/fork", {
         threadId: args.threadId,
-        cwd
+        cwd,
+        model: args.model ?? null
       });
       newThreadId = forked?.thread?.id ?? forked?.threadId ?? null;
     } catch (err) {

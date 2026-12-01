@@ -179,6 +179,8 @@ const TOOL_DEFINITIONS = [
         cwd: { type: "string" },
         threadId: { type: "string" },
         prompt: { type: "string", description: "Optional prompt to immediately start a turn on the forked thread." },
+        model: { type: "string" },
+        effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
         worktree: { type: "string", enum: ["none", "create"], default: "none" }
       }
     }
