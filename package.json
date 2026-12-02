@@ -1,6 +1,6 @@
 {
   "name": "codex-plugin-agy",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Antigravity plugin bridging local OpenAI Codex app-server as an asynchronous multi-thread subagent runtime.",

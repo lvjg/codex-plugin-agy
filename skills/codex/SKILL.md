@@ -21,7 +21,6 @@ You are the single routing entrypoint for local OpenAI Codex workflows (`codex-b
    - Leave `model` and `effort` unset by default (inherits `~/.codex/config.toml`).
    - When the user specifies a model (e.g. `--model gpt-5.4`, `gpt-5.4-mini`, `o3`, or natural language like "用 gpt-5.4-mini"), pass it verbatim as `model` (map shorthand `spark` to `gpt-5.3-codex-spark`).
    - When the user specifies reasoning effort (`low`, `medium`, `high`, `xhigh`), pass it as `effort` (applies to `mode: "adversarial"` reviews and task/fork workflows; standard `review/start` ignores `effort`).
-5. Forward `conversationId` and `transcriptPath` injected by `SessionStart` (`[codex-bridge] ...`) when calling MCP tools.
 
 ## Intent Routing Table
 

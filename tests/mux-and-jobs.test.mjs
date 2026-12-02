@@ -924,6 +924,21 @@ test("session transfer validates brain root and creates persistent resumable thr
     "utf8"
   );
 
+  // Auto-resolution preference: .system_generated/logs/transcript_full.jsonl over transcript.jsonl
+  const autoFullPath = path.join(fakeBrain, "conv-auto", ".system_generated", "logs", "transcript_full.jsonl");
+  const autoCompactPath = path.join(fakeBrain, "conv-auto", ".system_generated", "logs", "transcript.jsonl");
+  fs.mkdirSync(path.dirname(autoFullPath), { recursive: true });
+  fs.writeFileSync(
+    autoCompactPath,
+    `${JSON.stringify({ type: "USER_INPUT", content: "Compact summary only" })}\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    autoFullPath,
+    `${JSON.stringify({ type: "USER_INPUT", content: "Full transcript auto-located by conversationId" })}\n`,
+    "utf8"
+  );
+
   const manager = new CodexJobManager({
     pluginRoot: PLUGIN_ROOT,
     codexBin: FAKE_CODEX,
@@ -936,9 +951,30 @@ test("session transfer validates brain root and creates persistent resumable thr
       /outside allowed Antigravity brain directories/
     );
 
+    await assert.rejects(
+      () => manager.transferSession({ cwd: repo, conversationId: "../escape" }),
+      /Invalid `conversationId` for transcript lookup/
+    );
+
+    await assert.rejects(
+      () => manager.transferSession({ cwd: repo }),
+      /Missing `transcriptPath`/
+    );
+
     const res = await manager.transferSession({ cwd: repo, transcriptPath, focus: "Finish auth lock fix" });
     assert.match(res.resumeCommand, /^codex resume thr_/);
     assert.match(res.summaryPreview, /Fix flaky login timeout/);
+
+    // Auto-locate by conversationId without explicit transcriptPath (prefers transcript_full.jsonl)
+    const autoRes = await manager.transferSession({ cwd: repo, conversationId: "conv-auto" });
+    assert.match(autoRes.resumeCommand, /^codex resume thr_/);
+    assert.match(autoRes.summaryPreview, /Full transcript auto-located by conversationId/);
+
+    // Falls back to compact .system_generated/logs/transcript.jsonl when transcript_full.jsonl is absent
+    fs.rmSync(autoFullPath);
+    const fallbackRes = await manager.transferSession({ cwd: repo, conversationId: "conv-auto" });
+    assert.match(fallbackRes.resumeCommand, /^codex resume thr_/);
+    assert.match(fallbackRes.summaryPreview, /Compact summary only/);
   } finally {
     await manager.close();
     fs.rmSync(repo, { recursive: true, force: true });

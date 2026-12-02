@@ -226,13 +226,16 @@ const TOOL_DEFINITIONS = [
   {
     name: "codex_transfer",
     description:
-      "Extract a bounded structured handoff from an Antigravity transcript.jsonl into a persisted Codex thread and return `codex resume <threadId>`.",
+      "Extract a bounded structured handoff from an Antigravity transcript.jsonl into a persisted Codex thread and return `codex resume <threadId>`. `transcriptPath` and `conversationId` are auto-injected by the PreToolUse hook when omitted.",
     inputSchema: {
       type: "object",
-      required: ["cwd", "transcriptPath"],
+      required: ["cwd"],
       properties: {
         cwd: { type: "string" },
-        transcriptPath: { type: "string" },
+        transcriptPath: {
+          type: "string",
+          description: "Optional explicit path to an Antigravity transcript.jsonl (auto-injected by PreToolUse or resolved from conversationId when omitted)."
+        },
         focus: { type: "string" },
         model: { type: "string" },
         conversationId: { type: "string" }

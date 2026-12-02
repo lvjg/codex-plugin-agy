@@ -8,6 +8,20 @@
       }
     ]
   },
+  "codex-context-inject": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_codex-bridge_runtime_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/pre-tool-use-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
   "codex-stop-review-gate": {
     "Stop": [
       {

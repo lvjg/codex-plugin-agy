@@ -6,12 +6,12 @@ Delegate substantial debugging, root-cause investigation, or implementation task
 
 1. Determine runtime controls from the user request:
    - `sandbox`: default `"workspace-write"`; switch to `"read-only"` when the user asks only for diagnosis or research without edits.
-   - **Thread resumption**: if the user did not explicitly choose `--resume` or `--fresh`, call `codex_status(cwd, conversationId)` first. If a prior persistent `kind: "task"` thread exists for this workspace/conversation, use `ask_question` once to choose between continuing it (`resumeLast: true` — resumes the latest persistent `kind: "task"` job, not ephemeral reviews — or explicit `threadId`) or starting a fresh thread.
+   - **Thread resumption**: if the user did not explicitly choose `--resume` or `--fresh`, call `codex_status(cwd)` first (`conversationId` is auto-injected by `PreToolUse` to scope to the current session). If a prior persistent `kind: "task"` thread exists for this workspace/conversation, use `ask_question` once to choose between continuing it (`resumeLast: true` — resumes the latest persistent `kind: "task"` job, not ephemeral reviews — or explicit `threadId`) or starting a fresh thread.
 2. Choose execution mode:
    - **Fire-and-wait (default)**: call `codex_run` (runs as an Antigravity background task and wakes up on completion).
    - **Parallel workspace edits**: invoke `invoke_subagent(TypeName="codex-rescue", Workspace="share", ...)` so Antigravity isolates the workspace automatically (keep `worktree: "none"` inside the subagent).
    - **Steerable / approval-interactive / multi-thread**: call `codex_task_start` to get `jobId` + `threadId` immediately, then coordinate with `codex_wait(cwd, jobIds, ...)`, `codex_steer`, `codex_respond` (for approval requests, pass `decision`: `"accept"`, `"acceptForSession"`, `"decline"`, or `"cancel"`), or `codex_interrupt(cwd, jobId/threadId, ...)`. Always pass `cwd` to `codex_wait` and `codex_interrupt` so already-finished persisted jobs remain resolvable.
-   - **Forking a thread**: call `codex_thread_fork(cwd, threadId, prompt?, sandbox?, model?, effort?, worktree?, conversationId?)` to branch an existing thread (forward `conversationId` and `sandbox` when starting a turn with `prompt`).
+   - **Forking a thread**: call `codex_thread_fork(cwd, threadId, prompt?, sandbox?, model?, effort?, worktree?)` to branch an existing thread (forward `sandbox` when starting a turn with `prompt`; `conversationId` is auto-injected by `PreToolUse`).
 3. Report Codex's final message, `filesChanged`, `jobId`, `threadId`, `worktreePath` (if any), and `logPath`.
 4. If Codex is missing or unauthenticated, direct the user to run `/codex setup`.
 

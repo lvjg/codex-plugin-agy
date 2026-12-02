@@ -11,7 +11,8 @@ An Antigravity-native plugin that delegates code reviews, adversarial audits, an
   - Fire-and-wait tools (`codex_review`, `codex_run`) use Antigravity's native `background: "always"` MCP execution (zero polling loops, visible in `/tasks`).
   - Handle-based tools (`codex_task_start`, `codex_wait`, `codex_steer`, `codex_interrupt`, `codex_respond`, `codex_thread_fork`) support mid-flight steering, bidirectional approvals, and multi-thread coordination.
 - **Antigravity-native Hooks & Subagents**:
-  - `SessionStart` injects per-conversation `conversationId` / `transcriptPath` metadata (preventing cross-session races).
+  - `PreToolUse` transparently injects the active `conversationId` (and `transcriptPath` for `codex_transfer`) into `codex-bridge_runtime` MCP calls via `overwrite`, keeping concurrent sessions and `/btw` branches strictly isolated without cluttering chat transcripts.
+  - `SessionStart` stays silent (`{}`) by default and only displays a notice when `stopReviewGate` is explicitly enabled.
   - Opt-in `Stop` review gate (`stopReviewGate: false` by default) uses git content-hash deduplication and `terminationReason` short-circuiting.
   - Bundled `codex-rescue` and read-only `codex-reviewer` custom subagents (`model: flash`, `subagent: true`).
 

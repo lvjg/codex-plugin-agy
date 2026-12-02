@@ -1280,6 +1280,7 @@ export class CodexJobManager {
     const cwd = path.resolve(args.cwd || process.cwd());
     const workspaceRoot = resolveWorkspaceRoot(cwd);
     const handoff = await extractAntigravityHandoff(workspaceRoot, args.transcriptPath, {
+      conversationId: args.conversationId,
       focus: args.focus,
       allowedRoots: this.allowedTranscriptRoots
     });

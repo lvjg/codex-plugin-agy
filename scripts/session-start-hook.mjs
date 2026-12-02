@@ -8,35 +8,21 @@ import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
 function main() {
   const input = readHookInput();
-  const conversationId = String(input.conversationId ?? "").trim();
-  const transcriptPath = String(input.transcriptPath ?? "").trim();
-  const cwd = input.cwd || input.workspacePaths?.[0] || process.cwd();
-
-  const lines = [];
-  const metaParts = [];
-  if (conversationId) {
-    metaParts.push(`conversationId=${conversationId}`);
-  }
-  if (transcriptPath) {
-    metaParts.push(`transcriptPath=${transcriptPath}`);
-  }
-  if (metaParts.length > 0) {
-    lines.push(`[codex-bridge] ${metaParts.join(" ")}`);
+  const cwd = input.cwd || input.workspacePaths?.[0] || "";
+  if (!cwd) {
+    writeHookOutput({});
+    return;
   }
 
+  let stopReviewGate = false;
   try {
     const workspaceRoot = resolveWorkspaceRoot(cwd);
-    const config = getConfig(workspaceRoot);
-    if (config.stopReviewGate) {
-      lines.push(
-        "[codex-bridge] Stop-time Codex review gate is enabled for this workspace. Use /codex setup to disable it if not needed."
-      );
-    }
+    stopReviewGate = Boolean(getConfig(workspaceRoot).stopReviewGate);
   } catch {
     // Non-fatal: workspace may not exist yet.
   }
 
-  if (lines.length === 0) {
+  if (!stopReviewGate) {
     writeHookOutput({});
     return;
   }
@@ -45,7 +31,8 @@ function main() {
     injectSteps: [
       {
         systemMessage: {
-          systemMessage: lines.join("\n")
+          systemMessage:
+            "[codex-bridge] Stop-time Codex review gate is enabled for this workspace. Use /codex setup to disable it if not needed."
         }
       }
     ]

@@ -21,10 +21,50 @@ function getAllowedBrainRoots(extraRoots = []) {
   return [...defaults, ...extraRoots].filter(Boolean);
 }
 
+const SAFE_CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+export function resolveTranscriptPath({ transcriptPath, conversationId, allowedRoots = [] } = {}) {
+  if (typeof transcriptPath === "string" && transcriptPath.trim()) {
+    return validateTranscriptPath(transcriptPath.trim(), { allowedRoots });
+  }
+
+  const convId = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (convId) {
+    if (!SAFE_CONVERSATION_ID_RE.test(convId)) {
+      throw new Error(`Invalid \`conversationId\` for transcript lookup: ${convId}`);
+    }
+    const roots = getAllowedBrainRoots(allowedRoots);
+    const relativeCandidates = [
+      path.join(convId, ".system_generated", "logs", "transcript_full.jsonl"),
+      path.join(convId, ".system_generated", "logs", "transcript.jsonl"),
+      path.join(convId, "transcript.jsonl")
+    ];
+    for (const root of roots) {
+      for (const rel of relativeCandidates) {
+        const candidate = path.join(root, rel);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            return validateTranscriptPath(candidate, { allowedRoots });
+          }
+        } catch {
+          // Candidate does not exist or is unreadable; try next candidate.
+        }
+      }
+    }
+    throw new Error(
+      `No transcript file found for conversationId=${convId} under allowed Antigravity brain directories. Pass \`transcriptPath\` explicitly.`
+    );
+  }
+
+  throw new Error(
+    "Missing `transcriptPath` (and no `conversationId` provided to auto-locate it). Supply `transcriptPath` or `conversationId`."
+  );
+}
+
 export function validateTranscriptPath(transcriptPath, options = {}) {
   if (!transcriptPath || typeof transcriptPath !== "string") {
     throw new Error(
-      "Missing `transcriptPath`. Pass the path injected by SessionStart or supply an explicit Antigravity transcript.jsonl path."
+      "Missing `transcriptPath`. Pass an explicit Antigravity transcript.jsonl path or let the PreToolUse hook inject it."
     );
   }
 
@@ -80,7 +120,11 @@ function truncateText(text, maxChars = MAX_LINE_EXCERPT) {
 }
 
 export async function extractAntigravityHandoff(cwd, transcriptPath, options = {}) {
-  const validPath = validateTranscriptPath(transcriptPath, options);
+  const validPath = resolveTranscriptPath({
+    transcriptPath,
+    conversationId: options.conversationId,
+    allowedRoots: options.allowedRoots ?? []
+  });
 
   const MAX_USER_INPUTS = 8;
   const MAX_PLANNER_RESPONSES = 3;

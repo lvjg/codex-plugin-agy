@@ -12,7 +12,7 @@ Delegate read-only code review to local Codex via `codex_review` (runs natively 
 
 1. Resolve `cwd` (repository root), `scope` (`"auto"` default, `"working-tree"`, or `"branch"`), optional `baseRef`, and any user-specified `model` / `effort` (`effort` applies to `mode: "adversarial"` only).
 2. When constructing `focus` for `mode: "adversarial"` (especially on re-reviews), explicitly include the re-review delta scope, non-goals, and any rejected premises or retired compatibility paths so Codex stays bounded and does not revive rejected designs.
-3. Call `codex_review`, forwarding `conversationId` if present.
+3. Call `codex_review` (`conversationId` is auto-injected by the plugin's `PreToolUse` hook).
 4. If `codex_review` reports Codex is missing or unauthenticated, stop and direct the user to run `/codex setup`.
 5. Present results faithfully without softening `critical` or `high` findings:
    - Standard mode: preserve Codex's review text, `jobId`, `threadId`, and `logPath`.
