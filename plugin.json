@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "codex-bridge",
   "displayName": "Codex",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Delegate code reviews, adversarial audits, and autonomous coding tasks to local OpenAI Codex threads via app-server.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
@@ -17,5 +17,5 @@
   "homepage": "https://github.com/lvjg/codex-plugin-agy",
   "repository": "https://github.com/lvjg/codex-plugin-agy",
   "license": "Apache-2.0",
-  "keywords": ["codex", "openai", "code-review", "subagent", "app-server"]
+  "keywords": ["codex", "openai", "code-review", "mcp", "app-server"]
 }

@@ -1,11 +1,11 @@
 ---
 name: codex
 description: >-
-  Unified router for local OpenAI Codex subagent workflows: standard or
-  adversarial code review, autonomous debugging/implementation rescue,
-  background job status/cancel/steer, setup/review-gate configuration, and
-  session transfer. Use when the user invokes /codex or asks to delegate
-  review, debugging, implementation, or session handoff to Codex.
+  Unified router for local OpenAI Codex workflows: standard or adversarial code
+  review, autonomous debugging/implementation rescue, background job
+  status/cancel/steer, setup/review-gate configuration, and session transfer.
+  Use when the user invokes /codex or asks to delegate review, debugging,
+  implementation, or session handoff to Codex.
 ---
 
 # Codex Bridge Router
@@ -16,10 +16,11 @@ You are the single routing entrypoint for local OpenAI Codex workflows (`codex-b
 
 1. Match the user's explicit subcommand (`/codex <subcommand> ...`) or natural-language intent against the table below.
 2. Read **only** the matched reference file (`references/<file>.md`) before executing MCP tools; do **not** scan or bulk-read the `references/` directory.
-3. Respect the trigger policy: never proactively invoke `cancel`, `setup` (config mutations), or `transfer` unless the user explicitly asks.
-4. Forward any user-specified model or reasoning effort across supported workflows:
+3. Invoke `codex-bridge_runtime` MCP tools directly via `call_mcp_tool` (`ServerName: "codex-bridge_runtime"`, `ToolName: "<tool>"`, `Arguments: {...}`). All 11 tools are lazy-loaded; `PreToolUse` injects `conversationId` (and `transcriptPath` for `codex_transfer`) automatically.
+4. Respect the trigger policy: never proactively invoke `cancel`, `setup` (config mutations), or `transfer` unless the user explicitly asks.
+5. Forward any user-specified model or reasoning effort across supported workflows:
    - Leave `model` and `effort` unset by default (inherits `~/.codex/config.toml`).
-   - When the user specifies a model (e.g. `--model gpt-5.4`, `gpt-5.4-mini`, `o3`, or natural language like "用 gpt-5.4-mini"), pass it verbatim as `model` (map shorthand `spark` to `gpt-5.3-codex-spark`).
+   - When the user specifies a model (e.g. `--model gpt-5.4`, `gpt-5.4-mini`, or natural language like "用 gpt-5.4-mini"), pass the concrete model name verbatim as `model`.
    - When the user specifies reasoning effort (`low`, `medium`, `high`, `xhigh`), pass it as `effort` (applies to `mode: "adversarial"` reviews and task/fork workflows; standard `review/start` ignores `effort`).
 
 ## Intent Routing Table

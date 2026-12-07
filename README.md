@@ -10,11 +10,11 @@ An Antigravity-native plugin that delegates code reviews, adversarial audits, an
 - **Dual execution tracks**:
   - Fire-and-wait tools (`codex_review`, `codex_run`) use Antigravity's native `background: "always"` MCP execution (zero polling loops, visible in `/tasks`).
   - Handle-based tools (`codex_task_start`, `codex_wait`, `codex_steer`, `codex_interrupt`, `codex_respond`, `codex_thread_fork`) support mid-flight steering, bidirectional approvals, and multi-thread coordination.
-- **Antigravity-native Hooks & Subagents**:
+- **Antigravity-native Hooks & Single-Channel Routing**:
+  - Single linear delegation path (`rules/AGENTS.md` → `skills/codex` → `codex-bridge_runtime` MCP) with zero wrapper subagents and zero eager MCP tool schemas in unrelated conversations.
   - `PreToolUse` transparently injects the active `conversationId` (and `transcriptPath` for `codex_transfer`) into `codex-bridge_runtime` MCP calls via `overwrite`, keeping concurrent sessions and `/btw` branches strictly isolated without cluttering chat transcripts.
   - `SessionStart` stays silent (`{}`) by default and only displays a notice when `stopReviewGate` is explicitly enabled.
   - Opt-in `Stop` review gate (`stopReviewGate: false` by default) uses git content-hash deduplication and `terminationReason` short-circuiting.
-  - Bundled `codex-rescue` and read-only `codex-reviewer` custom subagents (`model: flash`, `subagent: true`).
 
 ## Prerequisites
 
@@ -60,15 +60,12 @@ After installation, run `/codex setup` inside Antigravity to verify your local `
 
 **Custom Model & Reasoning Effort**: By default, `model` and `effort` are left unset to inherit `~/.codex/config.toml`. You can override them per request (e.g., `/codex adversarial --model gpt-5.4-mini --effort high`, `/codex review --model gpt-5.4-mini`, `/codex rescue --model gpt-5.4 ...`, or natural language such as "用 gpt-5.4-mini 跑一次 codex review"). Note: `effort` applies to `mode: "adversarial"` reviews and task/fork workflows (not standard `review/start`).
 
-### Custom Subagents
-
-- `codex-rescue` (`model: flash`, `subagent: true`): thin wrapper around `codex_run` / `codex_task_start`, compatible with Antigravity `invoke_subagent(..., Workspace="share")`.
-- `codex-reviewer` (`model: flash`, `subagent: true`, `commandExecutionPolicy: off`): read-only reviewer routing to `codex_review`.
-
 ### MCP Tools (`codex-bridge_runtime`)
 
-- **Eager (always visible)**: `codex_review`, `codex_run`, `codex_task_start`, `codex_status`
-- **Lazy-loaded**: `codex_wait`, `codex_steer`, `codex_interrupt`, `codex_setup`, `codex_respond`, `codex_thread_fork`, `codex_transfer`
+All 11 tools are lazy-loaded (`eager: false`) to keep unrelated conversations free of tool schema overhead and route delegation through the `/codex` skill:
+
+- **Fire-and-wait (`background: "always"`)**: `codex_review`, `codex_run`
+- **Job & thread control (`background: "off"`)**: `codex_task_start`, `codex_status`, `codex_wait`, `codex_steer`, `codex_interrupt`, `codex_setup`, `codex_respond`, `codex_thread_fork`, `codex_transfer`
 
 ## Local Development & Verification
 

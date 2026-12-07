@@ -240,7 +240,45 @@ test("PreToolUse hook injects authoritative conversationId and transcriptPath ac
     }
   });
 
-  // 7. Lazy codex_thread_fork injects conversationId into Arguments
+  // 7. Lazy call_mcp_tool covers codex_run, codex_status, and codex_thread_fork
+  assert.deepEqual(
+    computePreToolUseDecision({
+      conversationId: "conv-lazy",
+      toolCall: {
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "codex-bridge_runtime",
+          ToolName: "codex_run",
+          Arguments: { cwd: "/repo", prompt: "fix bug" }
+        }
+      }
+    }),
+    {
+      decision: "allow",
+      overwrite: {
+        Arguments: { cwd: "/repo", prompt: "fix bug", conversationId: "conv-lazy" }
+      }
+    }
+  );
+  assert.deepEqual(
+    computePreToolUseDecision({
+      conversationId: "conv-lazy",
+      toolCall: {
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "codex-bridge_runtime",
+          ToolName: "codex_status",
+          Arguments: { cwd: "/repo" }
+        }
+      }
+    }),
+    {
+      decision: "allow",
+      overwrite: {
+        Arguments: { cwd: "/repo", conversationId: "conv-lazy" }
+      }
+    }
+  );
   assert.deepEqual(
     computePreToolUseDecision({
       conversationId: "conv-fork",
