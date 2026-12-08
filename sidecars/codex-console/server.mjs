@@ -1,24 +1,35 @@
 #!/usr/bin/env node
 
-import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 import { MuxAppServerClient } from "../../scripts/lib/app-server-mux.mjs";
 import {
+  cleanNativeThreadName,
   getCodexAuthStatusFromClient,
   getCodexAvailability,
   getCodexModelsAndLimitsFromClient,
+  readCodexSessionTitles,
+  readLocalAuthPresence,
+  readLocalModelsCache,
+  readTomlDefaults,
   resolveCodexBinary
 } from "../../scripts/lib/codex-env.mjs";
 import { enqueueControlCommand, waitForControlAck } from "../../scripts/lib/control-queue.mjs";
-import { CodexJobManager } from "../../scripts/lib/job-manager.mjs";
-import { listKnownProjects } from "../../scripts/lib/projects.mjs";
-import { isMainModule } from "../../scripts/lib/process.mjs";
 import {
+  computeGitDiffSummary,
+  computeWorkingTreeSummary,
+  computeWorkingTreeSummaryAsync
+} from "../../scripts/lib/git.mjs";
+import { CodexJobManager } from "../../scripts/lib/job-manager.mjs";
+import { isMainModule } from "../../scripts/lib/process.mjs";
+import { listKnownProjects } from "../../scripts/lib/projects.mjs";
+import {
+  computeJobElapsedMs,
   getConfig,
   getJob,
   isJobActive,
@@ -30,482 +41,62 @@ import {
   updateThreadNameInWorkspace,
   upsertJob
 } from "../../scripts/lib/state-store.mjs";
-import { canonicalizePath, resolveWorkspaceRoot } from "../../scripts/lib/workspace.mjs";
+import {
+  canonicalizePath,
+  hasDotGitMarker,
+  resolveExistingWorkspaceRoot
+} from "../../scripts/lib/workspace.mjs";
 import { removeIsolatedWorktree } from "../../scripts/lib/worktree.mjs";
 
 export const CONSOLE_API_VERSION = "2026.12.08-v2";
 
-const HTML_PATH = new URL("./index.html", import.meta.url);
-const MAX_DIFF_BYTES = 128 * 1024;
-const MAX_UNTRACKED_PREVIEW_BYTES = 16 * 1024;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, "public");
 const PROBE_CACHE_TTL_MS = 300_000;
 const WORKING_TREE_CACHE_TTL_MS = 10_000;
 const PROJECTS_CACHE_TTL_MS = 5_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 3_500;
 
-function readHtml() {
-  return fs.readFileSync(HTML_PATH, "utf8");
-}
-
-function normalizeWorkspaceInput(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) {
-    return "";
-  }
-  if (s.startsWith("file://")) {
-    try {
-      s = decodeURIComponent(new URL(s).pathname);
-      if (process.platform === "win32" && /^\/[A-Za-z]:/.test(s)) {
-        s = s.slice(1);
-      }
-    } catch {
-      return "";
-    }
-  }
-  if (s.startsWith("~/") || s.startsWith("~\\")) {
-    s = path.join(os.homedir(), s.slice(2));
-  }
-  try {
-    const resolved = path.resolve(s);
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-      return resolveWorkspaceRoot(resolved);
-    }
-  } catch {
-    // Ignore non-existent paths.
-  }
-  return "";
-}
-
-const tomlCache = { path: "", mtimeMs: 0, size: 0, defaults: null };
-
-function readTomlDefaults(configPath = process.env.CODEX_CONFIG_PATH ?? path.join(os.homedir(), ".codex", "config.toml")) {
-  try {
-    const stat = fs.statSync(configPath);
-    if (tomlCache.path === configPath && tomlCache.mtimeMs === stat.mtimeMs && tomlCache.size === stat.size && tomlCache.defaults) {
-      return { ...tomlCache.defaults };
-    }
-    const defaults = { model: null, effort: null, serviceTier: null, modelProvider: null };
-    const raw = fs.readFileSync(configPath, "utf8");
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("[")) {
-        break;
-      }
-      const mModel = trimmed.match(/^model\s*=\s*"([^"]+)"/);
-      if (mModel) defaults.model = mModel[1];
-      const mEff = trimmed.match(/^model_reasoning_effort\s*=\s*"([^"]+)"/);
-      if (mEff) defaults.effort = mEff[1];
-      const mTier = trimmed.match(/^service_tier\s*=\s*"([^"]+)"/);
-      if (mTier) defaults.serviceTier = mTier[1];
-      const mProv = trimmed.match(/^model_provider\s*=\s*"([^"]+)"/);
-      if (mProv) defaults.modelProvider = mProv[1];
-    }
-    tomlCache.path = configPath;
-    tomlCache.mtimeMs = stat.mtimeMs;
-    tomlCache.size = stat.size;
-    tomlCache.defaults = defaults;
-    return { ...defaults };
-  } catch {
-    return { model: null, effort: null, serviceTier: null, modelProvider: null };
-  }
-}
-
-const modelsFileCache = { path: "", mtimeMs: 0, size: 0, models: null };
-
-export function readLocalModelsCache(codexConfigPath = undefined) {
-  const codexDir = codexConfigPath
-    ? path.dirname(codexConfigPath)
-    : (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
-  const cachePath = path.join(codexDir, "models_cache.json");
-  try {
-    const stat = fs.statSync(cachePath);
-    if (
-      modelsFileCache.path === cachePath &&
-      modelsFileCache.mtimeMs === stat.mtimeMs &&
-      modelsFileCache.size === stat.size &&
-      Array.isArray(modelsFileCache.models)
-    ) {
-      return modelsFileCache.models;
-    }
-    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
-    const items = Array.isArray(parsed?.models) ? parsed.models : (Array.isArray(parsed?.data) ? parsed.data : []);
-    const models = [];
-    for (const item of items) {
-      if (item?.visibility === "hide") continue;
-      const id = String(item?.slug || item?.id || item?.model || "").trim();
-      if (!id) continue;
-      const rawEfforts = Array.isArray(item.supported_reasoning_levels)
-        ? item.supported_reasoning_levels
-        : (Array.isArray(item.supportedReasoningEfforts) ? item.supportedReasoningEfforts : []);
-      const efforts = rawEfforts
-        .map((e) => (typeof e === "string" ? e : (e?.effort || e?.reasoningEffort || "")))
-        .filter((e) => typeof e === "string" && e.trim());
-      models.push({
-        id,
-        displayName: String(item.display_name || item.displayName || id).trim(),
-        defaultReasoningEffort: String(item.default_reasoning_level || item.defaultReasoningEffort || "").trim() || null,
-        supportedReasoningEfforts: [...new Set(efforts)]
-      });
-    }
-    modelsFileCache.path = cachePath;
-    modelsFileCache.mtimeMs = stat.mtimeMs;
-    modelsFileCache.size = stat.size;
-    modelsFileCache.models = models;
-    return models;
-  } catch {
-    return null;
-  }
-}
-
-function readLocalAuthPresence(codexConfigPath = undefined, defaults = {}) {
-  const codexDir = codexConfigPath
-    ? path.dirname(codexConfigPath)
-    : (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
-  const authPath = path.join(codexDir, "auth.json");
-  try {
-    const stat = fs.statSync(authPath);
-    if (stat.isFile() && stat.size > 2) {
-      return { loggedIn: true, authMethod: "local", provider: defaults.modelProvider || "openai", detail: "local auth.json present" };
-    }
-  } catch {
-    // No auth.json on disk.
-  }
-  if (process.env.OPENAI_API_KEY || (defaults.modelProvider && defaults.modelProvider !== "openai")) {
-    return { loggedIn: true, authMethod: "env", provider: defaults.modelProvider || "openai", detail: "env/provider configured" };
-  }
-  return null;
-}
-
-function runGitAsync(cwd, args, maxBuffer = 2 * 1024 * 1024) {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      args,
-      { cwd, encoding: "utf8", timeout: 3500, maxBuffer },
-      (err, stdout, stderr) => {
-        if (err) {
-          resolve({ ok: false, stdout: stdout || "", stderr: stderr || "" });
-        } else {
-          resolve({ ok: true, stdout: stdout || "" });
-        }
-      }
-    );
-  });
-}
-
-function hasDotGitMarker(targetDir) {
-  try {
-    fs.lstatSync(path.join(targetDir, ".git"));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function parsePorcelainPaths(stdout) {
-  const filePaths = [];
-  for (const rawLine of (stdout || "").split(/\r?\n/)) {
-    if (!rawLine || rawLine.length < 4) continue;
-    let fp = rawLine.slice(3).trim();
-    if (fp.includes(" -> ")) fp = fp.split(" -> ").pop().trim();
-    if (fp.startsWith('"') && fp.endsWith('"')) {
-      try { fp = JSON.parse(fp); } catch {}
-    }
-    if (fp) filePaths.push(fp);
-  }
-  return filePaths;
-}
-
-function parseNumstatTotals(stdout) {
-  let added = 0;
-  let deleted = 0;
-  for (const line of (stdout || "").split(/\r?\n/)) {
-    if (!line) continue;
-    const parts = line.split("\t");
-    if (parts.length < 3) continue;
-    if (parts[0] !== "-") added += Number.parseInt(parts[0], 10) || 0;
-    if (parts[1] !== "-") deleted += Number.parseInt(parts[1], 10) || 0;
-  }
-  return { added, deleted };
-}
-
-function runGitSync(cwd, args, maxBuffer = 2 * 1024 * 1024) {
-  try {
-    const stdout = execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      timeout: 3500,
-      maxBuffer,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    return { ok: true, stdout: stdout || "" };
-  } catch (err) {
-    return {
-      ok: false,
-      stdout: err?.stdout ? String(err.stdout) : "",
-      stderr: err?.stderr ? String(err.stderr) : ""
-    };
-  }
-}
-
-function cleanNativeThreadName(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return "";
-  s = s.replace(/^Codex Bridge Task:\s*/i, "").trim();
-  return s;
-}
-
-const sessionIndexCache = {
-  path: "",
-  mtimeMs: 0,
-  size: 0,
-  titles: new Map()
+const STATIC_FILES = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+  "/app.js": ["app.js", "application/javascript; charset=utf-8"]
 };
 
-export function readCodexSessionTitles(codexConfigPath = undefined) {
-  const codexDir = codexConfigPath
-    ? path.dirname(codexConfigPath)
-    : (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
-  const indexPath = path.join(codexDir, "session_index.jsonl");
-  try {
-    const stat = fs.statSync(indexPath);
-    if (
-      sessionIndexCache.path === indexPath &&
-      sessionIndexCache.mtimeMs === stat.mtimeMs &&
-      sessionIndexCache.size === stat.size
-    ) {
-      return sessionIndexCache.titles;
-    }
-    const raw = fs.readFileSync(indexPath, "utf8");
-    const titles = new Map();
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const obj = JSON.parse(line);
-        const id = typeof obj?.id === "string" ? obj.id.trim() : "";
-        const name = cleanNativeThreadName(obj?.thread_name);
-        if (id && name) {
-          titles.set(id, name);
-        }
-      } catch {
-        // Skip malformed JSONL line.
-      }
-    }
-    sessionIndexCache.path = indexPath;
-    sessionIndexCache.mtimeMs = stat.mtimeMs;
-    sessionIndexCache.size = stat.size;
-    sessionIndexCache.titles = titles;
-    return titles;
-  } catch {
-    return new Map();
+const staticCache = new Map();
+function readPublicCached(filename) {
+  const fp = path.join(PUBLIC_DIR, filename);
+  const mtimeMs = fs.statSync(fp).mtimeMs;
+  const cached = staticCache.get(filename);
+  if (cached && cached.mtimeMs === mtimeMs) {
+    return cached.body;
   }
+  const body = fs.readFileSync(fp, "utf8");
+  staticCache.set(filename, { mtimeMs, body });
+  return body;
 }
 
-export function computeWorkingTreeSummary(targetDir) {
-  if (!targetDir || !fs.existsSync(targetDir)) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
-  }
-  if (!hasDotGitMarker(targetDir)) {
-    const check = runGitSync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
-    if (!check.ok || check.stdout.trim() !== "true") {
-      return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
-    }
-  }
-  const stRes = runGitSync(targetDir, ["status", "--porcelain=v1"]);
-  if (!stRes.ok) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
-  }
-  const filePaths = parsePorcelainPaths(stRes.stdout);
-  let added = 0;
-  let deleted = 0;
-  if (filePaths.length > 0) {
-    let numRes = runGitSync(targetDir, ["diff", "HEAD", "--numstat"]);
-    if (!numRes.ok) {
-      numRes = runGitSync(targetDir, ["diff", "--numstat"]);
-    }
-    ({ added, deleted } = parseNumstatTotals(numRes.stdout));
-  }
-  return {
-    isGit: true,
-    filesCount: filePaths.length,
-    added,
-    deleted,
-    sampleFiles: filePaths.slice(0, 4)
-  };
+function trimmedStr(val) {
+  return typeof val === "string" ? val.trim() : "";
 }
 
-async function computeWorkingTreeSummaryAsync(targetDir) {
-  if (!targetDir || !fs.existsSync(targetDir)) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
-  }
-  if (!hasDotGitMarker(targetDir)) {
-    const check = await runGitAsync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
-    if (!check.ok || check.stdout.trim() !== "true") {
-      return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
-    }
-  }
-  const stRes = await runGitAsync(targetDir, ["status", "--porcelain=v1"]);
-  if (!stRes.ok) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
-  }
-  const filePaths = parsePorcelainPaths(stRes.stdout);
-  let added = 0;
-  let deleted = 0;
-  if (filePaths.length > 0) {
-    let numRes = await runGitAsync(targetDir, ["diff", "HEAD", "--numstat"]);
-    if (!numRes.ok) {
-      numRes = await runGitAsync(targetDir, ["diff", "--numstat"]);
-    }
-    ({ added, deleted } = parseNumstatTotals(numRes.stdout));
-  }
-  return {
-    isGit: true,
-    filesCount: filePaths.length,
-    added,
-    deleted,
-    sampleFiles: filePaths.slice(0, 4)
-  };
+function optionalStr(val) {
+  const s = trimmedStr(val);
+  return s || undefined;
 }
 
-export function computeGitDiffSummary(targetDir) {
-  if (!targetDir || !fs.existsSync(targetDir)) {
-    return { ok: false, isGit: false, error: "Target directory not found.", summary: { files: 0, added: 0, deleted: 0 }, files: [] };
+function isTruthyFlag(val) {
+  return val === "1" || val === "true" || val === true;
+}
+
+function normalizeNullableStr(val) {
+  if (val === null || val === "") {
+    return null;
   }
-
-  const check = runGitSync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
-  if (!check.ok || check.stdout.trim() !== "true") {
-    return { ok: true, isGit: false, summary: { files: 0, added: 0, deleted: 0 }, files: [], truncated: false };
+  if (typeof val === "string") {
+    return val.trim() || null;
   }
-
-  const hasHead = runGitSync(targetDir, ["rev-parse", "--verify", "HEAD"]).ok;
-  const stRes = runGitSync(targetDir, ["status", "--porcelain=v1", "-uall"]);
-  const statusMap = new Map();
-  for (const rawLine of (stRes.stdout || "").split(/\r?\n/)) {
-    if (!rawLine || rawLine.length < 4) continue;
-    const xy = rawLine.slice(0, 2);
-    let filePath = rawLine.slice(3).trim();
-    if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").pop().trim();
-    if (filePath.startsWith('"') && filePath.endsWith('"')) {
-      try {
-        filePath = JSON.parse(filePath);
-      } catch {
-        // Keep raw path.
-      }
-    }
-    if (!filePath) continue;
-    if (xy === "??") statusMap.set(filePath, "?");
-    else if (xy.includes("D")) statusMap.set(filePath, "D");
-    else if (xy.includes("A")) statusMap.set(filePath, "A");
-    else if (xy.includes("R")) statusMap.set(filePath, "R");
-    else statusMap.set(filePath, "M");
-  }
-
-  const numRes = runGitSync(targetDir, hasHead ? ["diff", "HEAD", "--numstat"] : ["diff", "--numstat"]);
-  const statsMap = new Map();
-  for (const line of (numRes.stdout || "").split(/\r?\n/)) {
-    if (!line) continue;
-    const parts = line.split("\t");
-    if (parts.length < 3) continue;
-    const binary = parts[0] === "-" && parts[1] === "-";
-    const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
-    const deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
-    const fp = parts.slice(2).join("\t");
-    statsMap.set(fp, { added, deleted, binary });
-  }
-
-  const diffRes = runGitSync(
-    targetDir,
-    hasHead ? ["diff", "HEAD", "--unified=3", "--no-color"] : ["diff", "--unified=3", "--no-color"],
-    4 * 1024 * 1024
-  );
-  const patchMap = new Map();
-  if (diffRes.stdout) {
-    for (const chunk of diffRes.stdout.split(/(?=^diff --git )/m)) {
-      if (!chunk.startsWith("diff --git ")) continue;
-      const firstLine = chunk.split(/\r?\n/, 1)[0] || "";
-      const match = firstLine.match(/^diff --git a\/(.+?) b\/(.+)$/);
-      if (match?.[2]) {
-        patchMap.set(match[2], chunk.trimEnd());
-      }
-    }
-  }
-
-  const allPaths = [...new Set([...statusMap.keys(), ...statsMap.keys(), ...patchMap.keys()])];
-  const files = [];
-  let totalAdded = 0;
-  let totalDeleted = 0;
-  let usedBytes = 0;
-  let truncated = false;
-
-  for (const fp of allPaths) {
-    const status = statusMap.get(fp) || "M";
-    const stat = statsMap.get(fp) || { added: 0, deleted: 0, binary: false };
-    let added = stat.added;
-    let deleted = stat.deleted;
-    let patch = patchMap.get(fp) || "";
-    const binary = Boolean(stat.binary);
-
-    if (!patch && status === "?") {
-      try {
-        const abs = path.join(targetDir, fp);
-        const fstat = fs.statSync(abs);
-        if (fstat.isFile() && fstat.size <= MAX_UNTRACKED_PREVIEW_BYTES) {
-          const buf = fs.readFileSync(abs);
-          if (!buf.includes(0)) {
-            const lines = buf.toString("utf8").split(/\r?\n/);
-            added = lines.length;
-            deleted = 0;
-            patch = `@@ -0,0 +1,${lines.length} @@ (new file)\n${lines.map((l) => `+${l}`).join("\n")}`;
-          } else {
-            patch = "(binary new file)";
-          }
-        } else if (fstat.isFile()) {
-          patch = `(new file, ${Math.round(fstat.size / 1024)} KB, preview omitted)`;
-        }
-      } catch {
-        // Skip unreadable untracked file.
-      }
-    }
-
-    totalAdded += added;
-    totalDeleted += deleted;
-
-    let fileTruncated = false;
-    if (patch) {
-      const remaining = MAX_DIFF_BYTES - usedBytes;
-      if (remaining <= 0) {
-        patch = "";
-        fileTruncated = true;
-        truncated = true;
-      } else if (Buffer.byteLength(patch, "utf8") > remaining) {
-        patch = `${patch.slice(0, Math.max(512, Math.floor(remaining * 0.85)))}\n... (truncated)`;
-        fileTruncated = true;
-        truncated = true;
-        usedBytes = MAX_DIFF_BYTES;
-      } else {
-        usedBytes += Buffer.byteLength(patch, "utf8");
-      }
-    }
-
-    files.push({
-      path: fp,
-      status,
-      added,
-      deleted,
-      binary,
-      patch,
-      truncated: fileTruncated
-    });
-  }
-
-  return {
-    ok: true,
-    isGit: true,
-    targetDir,
-    summary: { files: files.length, added: totalAdded, deleted: totalDeleted },
-    files,
-    truncated
-  };
+  return undefined;
 }
 
 export function createConsoleApi(options = {}) {
@@ -533,6 +124,14 @@ export function createConsoleApi(options = {}) {
       await jobManager.close();
       jobManager = null;
     }
+  }
+
+  let cachedBinaryPath = undefined;
+  function getBinaryFast() {
+    if (cachedBinaryPath === undefined) {
+      cachedBinaryPath = resolveCodexBinary(codexBin);
+    }
+    return cachedBinaryPath;
   }
 
   let probeCache = {
@@ -615,42 +214,6 @@ export function createConsoleApi(options = {}) {
     return inflightProbe;
   }
 
-  function enrichJobRecord(rawJob, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot }) {
-    const j = normalizePersistedJob(rawJob);
-    const startMs = j.startedAt ? Date.parse(j.startedAt) : nowMs;
-    const endMs = j.completedAt ? Date.parse(j.completedAt) : nowMs;
-    const elapsedMs =
-      typeof j.elapsedMs === "number" && Number.isFinite(j.elapsedMs) && j.completedAt
-        ? j.elapsedMs
-        : Math.max(0, endMs - startMs);
-    const worktreeExists = Boolean(j.worktreePath && fs.existsSync(j.worktreePath));
-    const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
-    const jobWs = j.workspaceRoot || primaryWorkspaceRoot || "";
-    const isCrossProject = Boolean(
-      primaryWorkspaceRoot &&
-        jobWs &&
-        canonicalizePath(jobWs) !== canonicalizePath(primaryWorkspaceRoot)
-    );
-    return {
-      ...j,
-      workspaceRoot: jobWs || null,
-      workspaceName: j.workspaceName || (jobWs ? path.basename(jobWs) || jobWs : null),
-      threadName: nativeName || null,
-      elapsedMs,
-      worktreeExists,
-      isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId),
-      isCrossProject
-    };
-  }
-
-  let cachedBinaryPath = undefined;
-  function getBinaryFast() {
-    if (cachedBinaryPath === undefined) {
-      cachedBinaryPath = resolveCodexBinary(codexBin);
-    }
-    return cachedBinaryPath;
-  }
-
   const workingTreeCache = new Map(); // workspaceRoot -> { checkedAt, summary }
   const inflightWorkingTree = new Map(); // workspaceRoot -> Promise
   const projectsCache = { key: "", checkedAt: 0, projects: null };
@@ -688,8 +251,7 @@ export function createConsoleApi(options = {}) {
 
   function getWorkingTreeForStatus(workspaceRoot, { fast = false, forceRefresh = false } = {}) {
     const cached = workingTreeCache.get(workspaceRoot);
-    const fresh = cached && !forceRefresh && Date.now() - cached.checkedAt < WORKING_TREE_CACHE_TTL_MS;
-    if (fresh) {
+    if (cached && !forceRefresh && Date.now() - cached.checkedAt < WORKING_TREE_CACHE_TTL_MS) {
       return cached.summary;
     }
     if (fast) {
@@ -705,12 +267,46 @@ export function createConsoleApi(options = {}) {
     return summary;
   }
 
+  function enrichJobRecord(rawJob, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot }) {
+    const j = normalizePersistedJob(rawJob);
+    const jobWs = j.workspaceRoot || primaryWorkspaceRoot || "";
+    const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
+    return {
+      ...j,
+      workspaceRoot: jobWs || null,
+      workspaceName: j.workspaceName || (jobWs ? path.basename(jobWs) || jobWs : null),
+      threadName: nativeName || null,
+      elapsedMs: computeJobElapsedMs(j, nowMs),
+      worktreeExists: Boolean(j.worktreePath && fs.existsSync(j.worktreePath)),
+      isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId),
+      isCrossProject: Boolean(
+        primaryWorkspaceRoot &&
+          jobWs &&
+          canonicalizePath(jobWs) !== canonicalizePath(primaryWorkspaceRoot)
+      )
+    };
+  }
+
+  function resolveMergedDefaults(tomlDefs, authOverride) {
+    const defaults = {
+      model: tomlDefs.model,
+      effort: tomlDefs.effort,
+      serviceTier: tomlDefs.serviceTier
+    };
+    if (authOverride) {
+      if (!defaults.model && authOverride.defaultModel) defaults.model = authOverride.defaultModel;
+      if (!defaults.effort && authOverride.defaultReasoningEffort) defaults.effort = authOverride.defaultReasoningEffort;
+      if (!defaults.serviceTier && authOverride.defaultServiceTier) defaults.serviceTier = authOverride.defaultServiceTier;
+    }
+    return defaults;
+  }
+
   async function getStatus(params = {}) {
-    const requestedWs = normalizeWorkspaceInput(params.workspace);
-    const hostWs = normalizeWorkspaceInput(params.hostWorkspace);
-    const conversationId = typeof params.conversationId === "string" ? params.conversationId.trim() : "";
-    const fast = params.fast === "1" || params.fast === "true" || params.fast === true;
-    const forceRefresh = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
+    const requestedWs = resolveExistingWorkspaceRoot(params.workspace);
+    const hostWs = resolveExistingWorkspaceRoot(params.hostWorkspace);
+    const conversationId = trimmedStr(params.conversationId);
+    const fast = isTruthyFlag(params.fast);
+    const forceRefresh = isTruthyFlag(params.refresh);
 
     const projects = getProjectsFast(hostWs, forceRefresh);
     if (requestedWs && !projects.some((p) => canonicalizePath(p.path) === canonicalizePath(requestedWs))) {
@@ -727,57 +323,45 @@ export function createConsoleApi(options = {}) {
     const sessionTitles = readCodexSessionTitles(codexConfigPath);
     const rawConvJobs = conversationId ? listJobsByConversation(conversationId) : [];
 
-    // Do NOT auto-grab unrelated projects[0] when opened without workspace and without conversation jobs.
-    const inferredConvWs = rawConvJobs[0]?.workspaceRoot ? normalizeWorkspaceInput(rawConvJobs[0].workspaceRoot) : "";
+    // Stay clean when opened with no workspace and no conversation jobs (never auto-grab projects[0]).
+    const inferredConvWs = rawConvJobs[0]?.workspaceRoot ? resolveExistingWorkspaceRoot(rawConvJobs[0].workspaceRoot) : "";
     const workspaceRoot = requestedWs || hostWs || inferredConvWs || "";
     const primaryWsForCrossCheck = hostWs || workspaceRoot || "";
 
     const conversationJobs = rawConvJobs.map((j) =>
-      enrichJobRecord(j, {
-        nowMs,
-        sessionTitles,
-        conversationId,
-        primaryWorkspaceRoot: primaryWsForCrossCheck
-      })
+      enrichJobRecord(j, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: primaryWsForCrossCheck })
     );
     const conversationActiveCount = conversationJobs.filter(
       (j) => j.status === "running" || j.status === "awaiting_input"
     ).length;
 
-    // Zero-process status path: NEVER spawn codex app-server inside getStatus().
+    // Zero-process status path: never spawn codex app-server inside getStatus().
     const tomlDefs = readTomlDefaults(codexConfigPath);
-    const defaults = {
-      model: tomlDefs.model,
-      effort: tomlDefs.effort,
-      serviceTier: tomlDefs.serviceTier
-    };
-    const binaryPath = getBinaryFast();
-    const available = probeCache.available !== null ? probeCache.available : Boolean(binaryPath);
+    const defaults = resolveMergedDefaults(tomlDefs, probeCache.auth);
+    const available = probeCache.available !== null ? probeCache.available : Boolean(getBinaryFast());
     const auth = probeCache.auth ?? readLocalAuthPresence(codexConfigPath, tomlDefs);
 
-    if (probeCache.auth) {
-      if (!defaults.model && probeCache.auth.defaultModel) defaults.model = probeCache.auth.defaultModel;
-      if (!defaults.effort && probeCache.auth.defaultReasoningEffort) defaults.effort = probeCache.auth.defaultReasoningEffort;
-      if (!defaults.serviceTier && probeCache.auth.defaultServiceTier) defaults.serviceTier = probeCache.auth.defaultServiceTier;
-    }
+    const basePayload = {
+      serverVersion: CONSOLE_API_VERSION,
+      now: Math.floor(nowMs / 1000),
+      defaults,
+      projects,
+      available,
+      version: probeCache.version,
+      auth,
+      quota: probeCache.rateLimits,
+      conversationJobs,
+      conversationActiveCount
+    };
 
     if (!workspaceRoot) {
       return {
-        serverVersion: CONSOLE_API_VERSION,
-        now: Math.floor(nowMs / 1000),
+        ...basePayload,
         workspaceRoot: null,
         workspaceName: null,
         config: null,
-        defaults,
-        projects,
-        available,
-        version: probeCache.version,
-        auth,
-        quota: probeCache.rateLimits,
         workingTree: { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] },
         jobs: [],
-        conversationJobs,
-        conversationActiveCount,
         activeCount: conversationActiveCount,
         sameWorkspaceActiveCount: 0,
         otherConversationWriteConflict: false
@@ -786,18 +370,13 @@ export function createConsoleApi(options = {}) {
 
     const config = getConfig(workspaceRoot);
     const workingTree = getWorkingTreeForStatus(workspaceRoot, { fast, forceRefresh });
-    const rawJobs = listJobs(workspaceRoot).map((j) => normalizePersistedJob(j));
-    const jobs = rawJobs
+    const jobs = listJobs(workspaceRoot)
+      .map((j) => normalizePersistedJob(j))
       .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
       .map((j) =>
         enrichJobRecord(
           { ...j, workspaceRoot: j.workspaceRoot || workspaceRoot },
-          {
-            nowMs,
-            sessionTitles,
-            conversationId,
-            primaryWorkspaceRoot: workspaceRoot
-          }
+          { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: workspaceRoot }
         )
       );
 
@@ -816,21 +395,12 @@ export function createConsoleApi(options = {}) {
     );
 
     return {
-      serverVersion: CONSOLE_API_VERSION,
-      now: Math.floor(nowMs / 1000),
+      ...basePayload,
       workspaceRoot,
       workspaceName: path.basename(workspaceRoot) || workspaceRoot,
       config,
-      defaults,
-      projects,
-      available,
-      version: probeCache.version,
-      auth,
-      quota: probeCache.rateLimits,
       workingTree,
       jobs,
-      conversationJobs,
-      conversationActiveCount,
       activeCount: conversationId ? conversationActiveCount : sameWorkspaceActiveCount,
       sameWorkspaceActiveCount,
       otherConversationWriteConflict
@@ -838,27 +408,21 @@ export function createConsoleApi(options = {}) {
   }
 
   async function getOptions(params = {}) {
-    const force = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
-    const requestedWs = normalizeWorkspaceInput(params.workspace);
+    const force = isTruthyFlag(params.refresh);
+    const requestedWs = resolveExistingWorkspaceRoot(params.workspace);
     const projects = getProjectsFast(requestedWs, force);
     const tomlDefs = readTomlDefaults(codexConfigPath);
-    const defaults = {
-      model: tomlDefs.model,
-      effort: tomlDefs.effort,
-      serviceTier: tomlDefs.serviceTier
-    };
 
     // Fast zero-process path: read ~/.codex/models_cache.json when not force-refreshing.
     if (!force) {
       const cachedModels = probeCache.models ?? readLocalModelsCache(codexConfigPath);
       if (Array.isArray(cachedModels) && cachedModels.length > 0) {
-        const binaryPath = getBinaryFast();
         return {
           ok: true,
-          available: probeCache.available !== null ? probeCache.available : Boolean(binaryPath),
+          available: probeCache.available !== null ? probeCache.available : Boolean(getBinaryFast()),
           version: probeCache.version,
           auth: probeCache.auth ?? readLocalAuthPresence(codexConfigPath, tomlDefs),
-          defaults,
+          defaults: resolveMergedDefaults(tomlDefs, probeCache.auth),
           models: cachedModels,
           projects
         };
@@ -866,25 +430,19 @@ export function createConsoleApi(options = {}) {
     }
 
     const probed = await probeCodex(force);
-    if (probed.auth) {
-      if (!defaults.model && probed.auth.defaultModel) defaults.model = probed.auth.defaultModel;
-      if (!defaults.effort && probed.auth.defaultReasoningEffort) defaults.effort = probed.auth.defaultReasoningEffort;
-      if (!defaults.serviceTier && probed.auth.defaultServiceTier) defaults.serviceTier = probed.auth.defaultServiceTier;
-    }
     return {
       ok: true,
       available: probed.available,
       version: probed.version,
       auth: probed.auth,
-      defaults,
+      defaults: resolveMergedDefaults(tomlDefs, probed.auth),
       models: probed.models ?? readLocalModelsCache(codexConfigPath) ?? [],
       projects
     };
   }
 
   async function getQuota(params = {}) {
-    const force = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
-    const probed = await probeCodex(force);
+    const probed = await probeCodex(isTruthyFlag(params.refresh));
     return {
       ok: Boolean(probed.rateLimits),
       quota: probed.rateLimits,
@@ -893,11 +451,11 @@ export function createConsoleApi(options = {}) {
   }
 
   function getDiff(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
     if (!workspaceRoot) {
       return { ok: false, isGit: false, error: "Workspace path is required.", summary: { files: 0, added: 0, deleted: 0 }, files: [] };
     }
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const jobId = trimmedStr(params.jobId);
     if (jobId) {
       const job = getJob(workspaceRoot, jobId);
       if (job?.worktreePath && fs.existsSync(job.worktreePath)) {
@@ -920,15 +478,12 @@ export function createConsoleApi(options = {}) {
         sampleFiles: (diff.files || []).slice(0, 4).map((f) => f.path)
       }
     });
-    return {
-      ...diff,
-      source: "workspace"
-    };
+    return { ...diff, source: "workspace" };
   }
 
   function getLog(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const jobId = trimmedStr(params.jobId);
     const lines = Math.max(10, Math.min(400, Number(params.lines) || 120));
     if (!workspaceRoot || !jobId) {
       return { ok: false, error: "Both `workspace` and `jobId` are required.", lines: [] };
@@ -937,17 +492,31 @@ export function createConsoleApi(options = {}) {
     if (!job?.logPath) {
       return { ok: false, error: `Job not found: ${jobId}`, lines: [] };
     }
+    return { ok: true, jobId, logPath: job.logPath, lines: readLogTail(job.logPath, lines) };
+  }
+
+  async function dispatchControlAction({ jobId, ownerPid, action, payload, liveHandler }) {
+    if (jobManager?.liveJobs?.has(jobId)) {
+      try {
+        const result = await liveHandler(jobManager);
+        return { ok: true, statusCode: 200, result };
+      } catch (err) {
+        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    const { id } = enqueueControlCommand({ action, jobId, ownerPid: ownerPid ?? null, payload });
+    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
     return {
-      ok: true,
-      jobId,
-      logPath: job.logPath,
-      lines: readLogTail(job.logPath, lines)
+      ok: Boolean(ack.ok),
+      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
+      result: ack.result ?? null,
+      error: ack.error ?? null
     };
   }
 
   async function stopJob(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const jobId = trimmedStr(params.jobId);
     if (!workspaceRoot || !jobId) {
       return { ok: false, statusCode: 400, error: "Both `workspace` and `jobId` are required." };
     }
@@ -963,39 +532,20 @@ export function createConsoleApi(options = {}) {
     if (!isJobActive(raw)) {
       return { ok: false, statusCode: 409, error: `Job ${jobId} is already ${normalized.status}.` };
     }
-
-    if (jobManager?.liveJobs?.has(jobId)) {
-      try {
-        const result = await jobManager.interruptJob({
-          jobId,
-          cwd: workspaceRoot,
-          cleanupWorktree: Boolean(params.cleanupWorktree)
-        });
-        return { ok: true, statusCode: 200, result };
-      } catch (err) {
-        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
-      }
-    }
-
-    const { id } = enqueueControlCommand({
-      action: "stop",
+    const cleanupWorktree = Boolean(params.cleanupWorktree);
+    return dispatchControlAction({
       jobId,
-      ownerPid: raw.ownerPid ?? null,
-      payload: { cleanupWorktree: Boolean(params.cleanupWorktree) }
+      ownerPid: raw.ownerPid,
+      action: "stop",
+      payload: { cleanupWorktree },
+      liveHandler: (mgr) => mgr.interruptJob({ jobId, cwd: workspaceRoot, cleanupWorktree })
     });
-    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
-    return {
-      ok: Boolean(ack.ok),
-      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
-      result: ack.result ?? null,
-      error: ack.error ?? null
-    };
   }
 
   async function steerJob(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
-    const guidance = typeof params.guidance === "string" ? params.guidance.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const jobId = trimmedStr(params.jobId);
+    const guidance = trimmedStr(params.guidance);
     if (!workspaceRoot || !jobId || !guidance) {
       return { ok: false, statusCode: 400, error: "`workspace`, `jobId`, and `guidance` are required." };
     }
@@ -1007,35 +557,19 @@ export function createConsoleApi(options = {}) {
     if (normalized.status !== "running") {
       return { ok: false, statusCode: 409, error: `Cannot steer job ${jobId} in status ${normalized.status}.` };
     }
-
-    if (jobManager?.liveJobs?.has(jobId)) {
-      try {
-        const result = await jobManager.steerJob({ jobId, guidance });
-        return { ok: true, statusCode: 200, result };
-      } catch (err) {
-        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
-      }
-    }
-
-    const { id } = enqueueControlCommand({
-      action: "steer",
+    return dispatchControlAction({
       jobId,
-      ownerPid: raw.ownerPid ?? null,
-      payload: { guidance }
+      ownerPid: raw.ownerPid,
+      action: "steer",
+      payload: { guidance },
+      liveHandler: (mgr) => mgr.steerJob({ jobId, guidance })
     });
-    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
-    return {
-      ok: Boolean(ack.ok),
-      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
-      result: ack.result ?? null,
-      error: ack.error ?? null
-    };
   }
 
   async function respondJob(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
-    const requestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const jobId = trimmedStr(params.jobId);
+    const requestId = trimmedStr(params.requestId);
     if (!workspaceRoot || !jobId || !requestId) {
       return { ok: false, statusCode: 400, error: "`workspace`, `jobId`, and `requestId` are required." };
     }
@@ -1047,47 +581,25 @@ export function createConsoleApi(options = {}) {
     if (normalized.status !== "awaiting_input") {
       return { ok: false, statusCode: 409, error: `Job ${jobId} is not awaiting input (status=${normalized.status}).` };
     }
-
-    if (jobManager?.liveJobs?.has(jobId)) {
-      try {
-        const result = await jobManager.respondToJob({
-          jobId,
-          requestId,
-          decision: params.decision,
-          answer: params.answer,
-          answers: params.answers,
-          result: params.result
-        });
-        return { ok: true, statusCode: 200, result };
-      } catch (err) {
-        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
-      }
-    }
-
-    const { id } = enqueueControlCommand({
-      action: "respond",
-      jobId,
-      ownerPid: raw.ownerPid ?? null,
-      payload: {
-        requestId,
-        decision: params.decision,
-        answer: params.answer,
-        answers: params.answers,
-        result: params.result
-      }
-    });
-    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
-    return {
-      ok: Boolean(ack.ok),
-      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
-      result: ack.result ?? null,
-      error: ack.error ?? null
+    const payload = {
+      requestId,
+      decision: params.decision,
+      answer: params.answer,
+      answers: params.answers,
+      result: params.result
     };
+    return dispatchControlAction({
+      jobId,
+      ownerPid: raw.ownerPid,
+      action: "respond",
+      payload,
+      liveHandler: (mgr) => mgr.respondToJob({ jobId, ...payload })
+    });
   }
 
   function cleanupWorktree(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const jobId = trimmedStr(params.jobId);
     if (!workspaceRoot || !jobId) {
       return { ok: false, statusCode: 400, error: "Both `workspace` and `jobId` are required." };
     }
@@ -1114,18 +626,14 @@ export function createConsoleApi(options = {}) {
         branchName: null,
         updatedAt: new Date().toISOString()
       });
+      workingTreeCache.delete(workspaceRoot);
     }
-    return {
-      ok: true,
-      statusCode: 200,
-      worktreeCleaned: removed.removed,
-      detail: removed.detail ?? null
-    };
+    return { ok: true, statusCode: 200, worktreeCleaned: removed.removed, detail: removed.detail ?? null };
   }
 
   async function startTaskAction(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const prompt = trimmedStr(params.prompt);
     if (!workspaceRoot || !prompt) {
       return { ok: false, statusCode: 400, error: "`workspace` and `prompt` are required." };
     }
@@ -1133,13 +641,13 @@ export function createConsoleApi(options = {}) {
       const started = await getJobManager().startTask({
         cwd: workspaceRoot,
         prompt,
-        threadId: typeof params.threadId === "string" && params.threadId.trim() ? params.threadId.trim() : undefined,
-        model: typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined,
-        effort: typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : undefined,
-        serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
+        threadId: optionalStr(params.threadId),
+        model: optionalStr(params.model),
+        effort: optionalStr(params.effort),
+        serviceTier: optionalStr(params.serviceTier),
         sandbox: params.sandbox === "read-only" ? "read-only" : "workspace-write",
         worktree: params.worktree === "create" ? "create" : undefined,
-        conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
+        conversationId: optionalStr(params.conversationId)
       });
       projectsCache.checkedAt = 0;
       return { ok: true, statusCode: 200, ...started };
@@ -1149,23 +657,23 @@ export function createConsoleApi(options = {}) {
   }
 
   async function startReviewAction(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
     if (!workspaceRoot) {
       return { ok: false, statusCode: 400, error: "`workspace` is required." };
     }
     const mode = params.mode === "adversarial" ? "adversarial" : "standard";
-    const focus = typeof params.focus === "string" ? params.focus.trim() : "";
+    const focus = trimmedStr(params.focus);
     try {
       const started = await getJobManager().startReview({
         cwd: workspaceRoot,
         mode: focus ? "adversarial" : mode,
         focus: focus || undefined,
-        scope: typeof params.scope === "string" && params.scope.trim() ? params.scope.trim() : "auto",
-        baseRef: typeof params.baseRef === "string" && params.baseRef.trim() ? params.baseRef.trim() : undefined,
-        model: typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined,
-        effort: typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : undefined,
-        serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
-        conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
+        scope: optionalStr(params.scope) ?? "auto",
+        baseRef: optionalStr(params.baseRef),
+        model: optionalStr(params.model),
+        effort: optionalStr(params.effort),
+        serviceTier: optionalStr(params.serviceTier),
+        conversationId: optionalStr(params.conversationId)
       });
       projectsCache.checkedAt = 0;
       return { ok: true, statusCode: 200, ...started };
@@ -1175,9 +683,9 @@ export function createConsoleApi(options = {}) {
   }
 
   async function forkThreadAction(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
-    const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const threadId = trimmedStr(params.threadId);
+    const prompt = trimmedStr(params.prompt);
     if (!workspaceRoot || !threadId || !prompt) {
       return { ok: false, statusCode: 400, error: "`workspace`, `threadId`, and `prompt` are required." };
     }
@@ -1186,10 +694,10 @@ export function createConsoleApi(options = {}) {
         cwd: workspaceRoot,
         threadId,
         prompt,
-        model: typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined,
-        effort: typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : undefined,
-        serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
-        conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
+        model: optionalStr(params.model),
+        effort: optionalStr(params.effort),
+        serviceTier: optionalStr(params.serviceTier),
+        conversationId: optionalStr(params.conversationId)
       });
       if (forked?.ok === false) {
         return { ok: false, statusCode: 400, error: forked.detail || "thread/fork unsupported." };
@@ -1202,10 +710,10 @@ export function createConsoleApi(options = {}) {
   }
 
   async function renameThreadAction(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
-    const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
-    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
-    const name = typeof params.name === "string" ? params.name.trim().replace(/\s+/g, " ").slice(0, 120) : "";
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
+    const threadId = trimmedStr(params.threadId);
+    const jobId = trimmedStr(params.jobId);
+    const name = trimmedStr(params.name).replace(/\s+/g, " ").slice(0, 120);
     if (!workspaceRoot || !name || (!threadId && !jobId)) {
       return {
         ok: false,
@@ -1252,35 +760,19 @@ export function createConsoleApi(options = {}) {
   }
 
   function updateConfig(params = {}) {
-    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
     if (!workspaceRoot) {
       return { ok: false, statusCode: 400, error: "`workspace` is required." };
     }
     const patch = {};
-    if (typeof params.stopReviewGate === "boolean") patch.stopReviewGate = params.stopReviewGate;
-    if (typeof params.blockStopWhileJobsRunning === "boolean") {
-      patch.blockStopWhileJobsRunning = params.blockStopWhileJobsRunning;
+    for (const key of ["stopReviewGate", "blockStopWhileJobsRunning", "strictStopGate"]) {
+      if (typeof params[key] === "boolean") patch[key] = params[key];
     }
-    if (typeof params.strictStopGate === "boolean") patch.strictStopGate = params.strictStopGate;
-    const normalizeNullableStr = (val) => {
-      if (val === null || val === "") return null;
-      if (typeof val === "string") {
-        const trimmed = val.trim();
-        return trimmed || null;
+    for (const key of ["defaultModel", "defaultEffort", "defaultServiceTier"]) {
+      if (params[key] !== undefined) {
+        const v = normalizeNullableStr(params[key]);
+        if (v !== undefined) patch[key] = v;
       }
-      return undefined;
-    };
-    if (params.defaultModel !== undefined) {
-      const v = normalizeNullableStr(params.defaultModel);
-      if (v !== undefined) patch.defaultModel = v;
-    }
-    if (params.defaultEffort !== undefined) {
-      const v = normalizeNullableStr(params.defaultEffort);
-      if (v !== undefined) patch.defaultEffort = v;
-    }
-    if (params.defaultServiceTier !== undefined) {
-      const v = normalizeNullableStr(params.defaultServiceTier);
-      if (v !== undefined) patch.defaultServiceTier = v;
     }
     if (Object.keys(patch).length === 0) {
       return { ok: false, statusCode: 400, error: "No valid config fields supplied." };
@@ -1363,16 +855,11 @@ function readHttpJsonBody(req, maxBytes = 64 * 1024) {
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size <= maxBytes) {
-        chunks.push(chunk);
-      }
+      if (size <= maxBytes) chunks.push(chunk);
     });
     req.on("end", () => {
       const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
+      if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
       } catch {
@@ -1383,8 +870,29 @@ function readHttpJsonBody(req, maxBytes = 64 * 1024) {
   });
 }
 
+function buildApiRoutes(api) {
+  return [
+    ["GET", "/api/status", (p) => api.getStatus(p)],
+    ["GET", "/api/options", (p) => api.getOptions(p)],
+    ["GET", "/api/quota", (p) => api.getQuota(p)],
+    ["GET", "/api/diff", (p) => api.getDiff(p)],
+    ["GET", "/api/log", (p) => api.getLog(p)],
+    ["POST", "/api/task", (p) => api.startTask(p)],
+    ["POST", "/api/review", (p) => api.startReview(p)],
+    ["POST", "/api/fork", (p) => api.forkThread(p)],
+    ["POST", "/api/rename", (p) => api.renameThread(p)],
+    ["POST", "/api/stop", (p) => api.stopJob(p)],
+    ["POST", "/api/steer", (p) => api.steerJob(p)],
+    ["POST", "/api/respond", (p) => api.respondJob(p)],
+    ["POST", "/api/worktree/cleanup", (p) => api.cleanupWorktree(p)],
+    ["POST", "/api/config", (p) => api.updateConfig(p)],
+    ["GET", "/healthz", () => ({ ok: true, serverVersion: CONSOLE_API_VERSION })]
+  ];
+}
+
 async function start() {
   const api = createConsoleApi();
+  const routes = buildApiRoutes(api);
   const shutdown = () => {
     api.close().catch(() => {}).finally(() => process.exit(0));
   };
@@ -1396,24 +904,17 @@ async function start() {
     process.env.ANTIGRAVITY_CSRF_TOKEN &&
     process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
   ) {
-    const { SidecarApp } = await import("sidecar_sdk");
+    const { SidecarApp, Response } = await import("sidecar_sdk");
     const app = new SidecarApp();
-    app.page("/", () => readHtml());
-    app.api("/api/status", async (req) => api.getStatus(extractSdkParams(req)), "GET");
-    app.api("/api/options", async (req) => api.getOptions(extractSdkParams(req)), "GET");
-    app.api("/api/quota", async (req) => api.getQuota(extractSdkParams(req)), "GET");
-    app.api("/api/diff", (req) => api.getDiff(extractSdkParams(req)), "GET");
-    app.api("/api/log", (req) => api.getLog(extractSdkParams(req)), "GET");
-    app.api("/api/task", async (req) => api.startTask(extractSdkParams(req)), "POST");
-    app.api("/api/review", async (req) => api.startReview(extractSdkParams(req)), "POST");
-    app.api("/api/fork", async (req) => api.forkThread(extractSdkParams(req)), "POST");
-    app.api("/api/rename", async (req) => api.renameThread(extractSdkParams(req)), "POST");
-    app.api("/api/stop", async (req) => api.stopJob(extractSdkParams(req)), "POST");
-    app.api("/api/steer", async (req) => api.steerJob(extractSdkParams(req)), "POST");
-    app.api("/api/respond", async (req) => api.respondJob(extractSdkParams(req)), "POST");
-    app.api("/api/worktree/cleanup", (req) => api.cleanupWorktree(extractSdkParams(req)), "POST");
-    app.api("/api/config", (req) => api.updateConfig(extractSdkParams(req)), "POST");
-    app.api("/healthz", () => ({ ok: true, serverVersion: CONSOLE_API_VERSION }), "GET");
+    for (const [route, [file, contentType]] of Object.entries(STATIC_FILES)) {
+      app.page(route, () => new Response(readPublicCached(file), {
+        contentType,
+        headers: { "Cache-Control": "no-store" }
+      }));
+    }
+    for (const [method, route, handler] of routes) {
+      app.api(route, async (req) => handler(extractSdkParams(req)), method);
+    }
     await app.run();
     return;
   }
@@ -1425,6 +926,7 @@ async function start() {
     process.exit(1);
   }
 
+  const routeIndex = new Map(routes.map(([method, route, handler]) => [`${method} ${route}`, handler]));
   const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || 18766);
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || "/", "http://127.0.0.1");
@@ -1436,67 +938,16 @@ async function start() {
     };
 
     try {
-      if (pathname === "/healthz") {
-        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("ok");
-        return;
+      const apiHandler = routeIndex.get(`${req.method} ${pathname}`);
+      if (apiHandler) {
+        const params = req.method === "POST" ? { ...query, ...(await readHttpJsonBody(req)) } : query;
+        const out = await apiHandler(params);
+        return sendJson(out?.statusCode ?? 200, out);
       }
-      if (pathname === "/api/status" && req.method === "GET") {
-        return sendJson(200, await api.getStatus(query));
-      }
-      if (pathname === "/api/options" && req.method === "GET") {
-        return sendJson(200, await api.getOptions(query));
-      }
-      if (pathname === "/api/quota" && req.method === "GET") {
-        return sendJson(200, await api.getQuota(query));
-      }
-      if (pathname === "/api/diff" && req.method === "GET") {
-        return sendJson(200, api.getDiff(query));
-      }
-      if (pathname === "/api/log" && req.method === "GET") {
-        return sendJson(200, api.getLog(query));
-      }
-      if (req.method === "POST" && pathname.startsWith("/api/")) {
-        const body = { ...query, ...(await readHttpJsonBody(req)) };
-        if (pathname === "/api/task") {
-          const out = await api.startTask(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/review") {
-          const out = await api.startReview(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/fork") {
-          const out = await api.forkThread(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/rename") {
-          const out = await api.renameThread(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/stop") {
-          const out = await api.stopJob(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/steer") {
-          const out = await api.steerJob(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/respond") {
-          const out = await api.respondJob(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/worktree/cleanup") {
-          const out = api.cleanupWorktree(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-        if (pathname === "/api/config") {
-          const out = api.updateConfig(body);
-          return sendJson(out.statusCode ?? 200, out);
-        }
-      }
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(readHtml());
+
+      const staticEntry = STATIC_FILES[pathname] ?? STATIC_FILES["/"];
+      res.writeHead(200, { "Content-Type": staticEntry[1], "Cache-Control": "no-store" });
+      res.end(readPublicCached(staticEntry[0]));
     } catch (err) {
       sendJson(500, { ok: false, error: err instanceof Error ? err.message : String(err) });
     }

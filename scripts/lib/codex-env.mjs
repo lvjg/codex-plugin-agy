@@ -203,6 +203,126 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
   return result(false, null, `${providerLabel} requires authentication; run \`codex login\`.`);
 }
 
+export function resolveCodexHomeDir(codexConfigPath = undefined) {
+  if (codexConfigPath) {
+    return path.dirname(codexConfigPath);
+  }
+  return process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+}
+
+const tomlDefaultsCache = { path: "", mtimeMs: 0, size: 0, defaults: null };
+
+export function readTomlDefaults(
+  configPath = process.env.CODEX_CONFIG_PATH ?? path.join(resolveCodexHomeDir(), "config.toml")
+) {
+  try {
+    const stat = fs.statSync(configPath);
+    if (
+      tomlDefaultsCache.path === configPath &&
+      tomlDefaultsCache.mtimeMs === stat.mtimeMs &&
+      tomlDefaultsCache.size === stat.size &&
+      tomlDefaultsCache.defaults
+    ) {
+      return { ...tomlDefaultsCache.defaults };
+    }
+    const defaults = { model: null, effort: null, serviceTier: null, modelProvider: null };
+    const raw = fs.readFileSync(configPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("[")) {
+        break;
+      }
+      const mModel = trimmed.match(/^model\s*=\s*"([^"]+)"/);
+      if (mModel) defaults.model = mModel[1];
+      const mEff = trimmed.match(/^model_reasoning_effort\s*=\s*"([^"]+)"/);
+      if (mEff) defaults.effort = mEff[1];
+      const mTier = trimmed.match(/^service_tier\s*=\s*"([^"]+)"/);
+      if (mTier) defaults.serviceTier = mTier[1];
+      const mProv = trimmed.match(/^model_provider\s*=\s*"([^"]+)"/);
+      if (mProv) defaults.modelProvider = mProv[1];
+    }
+    tomlDefaultsCache.path = configPath;
+    tomlDefaultsCache.mtimeMs = stat.mtimeMs;
+    tomlDefaultsCache.size = stat.size;
+    tomlDefaultsCache.defaults = defaults;
+    return { ...defaults };
+  } catch {
+    return { model: null, effort: null, serviceTier: null, modelProvider: null };
+  }
+}
+
+export function readLocalAuthPresence(codexConfigPath = undefined, defaults = {}) {
+  const authPath = path.join(resolveCodexHomeDir(codexConfigPath), "auth.json");
+  try {
+    const stat = fs.statSync(authPath);
+    if (stat.isFile() && stat.size > 2) {
+      return {
+        loggedIn: true,
+        authMethod: "local",
+        provider: defaults.modelProvider || "openai",
+        detail: "local auth.json present"
+      };
+    }
+  } catch {
+    // No auth.json on disk.
+  }
+  if (process.env.OPENAI_API_KEY || (defaults.modelProvider && defaults.modelProvider !== "openai")) {
+    return {
+      loggedIn: true,
+      authMethod: "env",
+      provider: defaults.modelProvider || "openai",
+      detail: "env/provider configured"
+    };
+  }
+  return null;
+}
+
+export function cleanNativeThreadName(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) {
+    return "";
+  }
+  return s.replace(/^Codex Bridge Task:\s*/i, "").trim();
+}
+
+const sessionIndexCache = { path: "", mtimeMs: 0, size: 0, titles: new Map() };
+
+export function readCodexSessionTitles(codexConfigPath = undefined) {
+  const indexPath = path.join(resolveCodexHomeDir(codexConfigPath), "session_index.jsonl");
+  try {
+    const stat = fs.statSync(indexPath);
+    if (
+      sessionIndexCache.path === indexPath &&
+      sessionIndexCache.mtimeMs === stat.mtimeMs &&
+      sessionIndexCache.size === stat.size
+    ) {
+      return sessionIndexCache.titles;
+    }
+    const raw = fs.readFileSync(indexPath, "utf8");
+    const titles = new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const obj = JSON.parse(line);
+        const id = typeof obj?.id === "string" ? obj.id.trim() : "";
+        const name = cleanNativeThreadName(obj?.thread_name);
+        if (id && name) {
+          titles.set(id, name);
+        }
+      } catch {
+        // Skip malformed JSONL line.
+      }
+    }
+    sessionIndexCache.path = indexPath;
+    sessionIndexCache.mtimeMs = stat.mtimeMs;
+    sessionIndexCache.size = stat.size;
+    sessionIndexCache.titles = titles;
+    return titles;
+  } catch {
+    return new Map();
+  }
+}
+
 export function normalizeModelList(response) {
   const items = Array.isArray(response?.data)
     ? response.data
@@ -211,30 +331,55 @@ export function normalizeModelList(response) {
       : [];
   const result = [];
   for (const item of items) {
-    const id = typeof item?.id === "string" && item.id.trim()
-      ? item.id.trim()
-      : typeof item?.model === "string" && item.model.trim()
-        ? item.model.trim()
-        : null;
+    if (item?.visibility === "hide") {
+      continue;
+    }
+    const id = String(item?.id || item?.slug || item?.model || "").trim();
     if (!id) {
       continue;
     }
-    const efforts = Array.isArray(item.supportedReasoningEfforts)
+    const rawEfforts = Array.isArray(item.supportedReasoningEfforts)
       ? item.supportedReasoningEfforts
-          .map((e) => (typeof e === "string" ? e : e?.reasoningEffort))
-          .filter((e) => typeof e === "string" && e.trim())
-      : [];
+      : Array.isArray(item.supported_reasoning_levels)
+        ? item.supported_reasoning_levels
+        : [];
+    const efforts = rawEfforts
+      .map((e) => (typeof e === "string" ? e : (e?.reasoningEffort || e?.effort || "")))
+      .filter((e) => typeof e === "string" && e.trim());
     result.push({
       id,
-      displayName: typeof item.displayName === "string" && item.displayName.trim() ? item.displayName.trim() : id,
-      defaultReasoningEffort:
-        typeof item.defaultReasoningEffort === "string" && item.defaultReasoningEffort.trim()
-          ? item.defaultReasoningEffort.trim()
-          : null,
+      displayName: String(item.displayName || item.display_name || id).trim(),
+      defaultReasoningEffort: String(item.defaultReasoningEffort || item.default_reasoning_level || "").trim() || null,
       supportedReasoningEfforts: [...new Set(efforts)]
     });
   }
   return result;
+}
+
+const modelsFileCache = { path: "", mtimeMs: 0, size: 0, models: null };
+
+export function readLocalModelsCache(codexConfigPath = undefined) {
+  const cachePath = path.join(resolveCodexHomeDir(codexConfigPath), "models_cache.json");
+  try {
+    const stat = fs.statSync(cachePath);
+    if (
+      modelsFileCache.path === cachePath &&
+      modelsFileCache.mtimeMs === stat.mtimeMs &&
+      modelsFileCache.size === stat.size &&
+      Array.isArray(modelsFileCache.models)
+    ) {
+      return modelsFileCache.models;
+    }
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    const models = normalizeModelList(parsed);
+    modelsFileCache.path = cachePath;
+    modelsFileCache.mtimeMs = stat.mtimeMs;
+    modelsFileCache.size = stat.size;
+    modelsFileCache.models = models;
+    return models;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeRateWindow(rawWindow) {

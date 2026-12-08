@@ -16,6 +16,7 @@ import { isSidecarEnabled, listKnownProjects, resolveProjectCwd } from "./projec
 import { interpolateTemplate, loadPromptTemplate, readJsonSchema } from "./prompts.mjs";
 import {
   appendJobLog,
+  computeJobElapsedMs,
   generateJobId,
   getConfig,
   getJob,
@@ -34,7 +35,6 @@ import { canonicalizePath, resolveWorkspaceRoot } from "./workspace.mjs";
 import { createIsolatedWorktree, removeIsolatedWorktree } from "./worktree.mjs";
 
 const SERVICE_NAME = "antigravity_codex_bridge";
-const TASK_THREAD_PREFIX = "Codex Bridge Task";
 const MAX_RETURN_MESSAGE_BYTES = 16 * 1024;
 const RETURN_TRUNCATION_NOTICE = "\n\n[Output truncated at 16KB. Read full output from logPath.]";
 const MAX_WAIT_TIMEOUT_MS = 120_000;
@@ -100,15 +100,6 @@ function buildJobTitle(text, maxLen = 96) {
   const clean = (firstLine || raw).replace(/\s+/g, " ").trim();
   if (!clean) return null;
   return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 1).trimEnd()}…`;
-}
-
-function buildThreadName(prompt) {
-  const clean = String(prompt ?? "").trim().replace(/\s+/g, " ");
-  if (!clean) {
-    return TASK_THREAD_PREFIX;
-  }
-  const excerpt = clean.length <= 56 ? clean : `${clean.slice(0, 53)}...`;
-  return `${TASK_THREAD_PREFIX}: ${excerpt}`;
 }
 
 function resolveEffectiveExecParams(workspaceRoot, args = {}) {
@@ -417,10 +408,27 @@ export class CodexJobManager {
     }
   }
 
+  #createProgressHandler(live, defaultPhase) {
+    let lastPersistMs = 0;
+    return ({ message, phase }) => {
+      live.updatedAt = new Date().toISOString();
+      if (message) {
+        appendJobLog(live.logPath, `[${phase ?? defaultPhase}] ${message}`);
+      }
+      const nowMs = Date.now();
+      if (message || nowMs - lastPersistMs >= 500) {
+        lastPersistMs = nowMs;
+        try {
+          upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
+        } catch {
+          // Non-fatal progress snapshot persistence failure.
+        }
+      }
+    };
+  }
+
   #serializeJobRecord(live) {
-    const startMs = live.startedAt ? Date.parse(live.startedAt) : Date.now();
-    const endMs = live.completedAt ? Date.parse(live.completedAt) : Date.now();
-    const elapsedMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : 0;
+    const elapsedMs = computeJobElapsedMs(live);
     return {
       jobId: live.jobId,
       kind: live.kind,
@@ -463,14 +471,7 @@ export class CodexJobManager {
   }
 
   #buildJobResultPayload(record, includeRawLogTailLines = 0) {
-    const startMs = record.startedAt ? Date.parse(record.startedAt) : Date.now();
-    const endMs = record.completedAt ? Date.parse(record.completedAt) : Date.now();
-    const elapsedMs =
-      typeof record.elapsedMs === "number" && Number.isFinite(record.elapsedMs)
-        ? record.elapsedMs
-        : Number.isFinite(startMs) && Number.isFinite(endMs)
-          ? Math.max(0, endMs - startMs)
-          : 0;
+    const elapsedMs = computeJobElapsedMs(record);
 
     const base = {
       jobId: record.jobId,
@@ -825,28 +826,13 @@ export class CodexJobManager {
       capture: null
     };
 
-    let lastProgressPersistMs = 0;
     let entry;
     try {
       entry = client.registerCapture(threadId, {
         jobId,
         approvalPolicy,
         inferredCompletionDelayMs: this.inferredCompletionDelayMs,
-        onProgress: ({ message, phase }) => {
-          live.updatedAt = new Date().toISOString();
-          if (message) {
-            appendJobLog(logPath, `[${phase ?? "progress"}] ${message}`);
-          }
-          const nowMs = Date.now();
-          if (message || nowMs - lastProgressPersistMs >= 500) {
-            lastProgressPersistMs = nowMs;
-            try {
-              upsertJob(workspaceRoot, this.#serializeJobRecord(live));
-            } catch {
-              // Non-fatal progress snapshot persistence failure.
-            }
-          }
-        }
+        onProgress: this.#createProgressHandler(live, "progress")
       });
     } catch (err) {
       rollbackWorktree();
@@ -1012,26 +998,11 @@ export class CodexJobManager {
       capture: null
     };
 
-    let lastReviewPersistMs = 0;
     const entry = client.registerCapture(sourceThreadId, {
       jobId,
       approvalPolicy: "never",
       inferredCompletionDelayMs: this.inferredCompletionDelayMs,
-      onProgress: ({ message, phase }) => {
-        live.updatedAt = new Date().toISOString();
-        if (message) {
-          appendJobLog(logPath, `[${phase ?? "review"}] ${message}`);
-        }
-        const nowMs = Date.now();
-        if (message || nowMs - lastReviewPersistMs >= 500) {
-          lastReviewPersistMs = nowMs;
-          try {
-            upsertJob(workspaceRoot, this.#serializeJobRecord(live));
-          } catch {
-            // Non-fatal progress snapshot persistence failure.
-          }
-        }
-      }
+      onProgress: this.#createProgressHandler(live, "review")
     });
     live.capture = entry.capture;
     this.liveJobs.set(jobId, live);
@@ -1185,32 +1156,28 @@ export class CodexJobManager {
     }
 
     const now = Date.now();
-    const summaries = jobs.map((j) => {
-      const startMs = j.startedAt ? Date.parse(j.startedAt) : now;
-      const endMs = j.completedAt ? Date.parse(j.completedAt) : now;
-      return {
-        jobId: j.jobId,
-        kind: j.kind,
-        mode: j.mode,
-        model: j.model ?? undefined,
-        effort: j.effort ?? undefined,
-        serviceTier: j.serviceTier ?? undefined,
-        status: j.status,
-        phase: j.phase,
-        threadId: j.threadId,
-        turnId: j.turnId,
-        conversationId: j.conversationId,
-        elapsedMs: Math.max(0, endMs - startMs),
-        tokenUsage: j.tokenUsage ?? undefined,
-        lastEvent: j.lastEvent,
-        recentEvents: Array.isArray(j.recentEvents) && j.recentEvents.length > 0 ? j.recentEvents : undefined,
-        filesChanged: j.filesChanged ?? [],
-        pendingRequest: j.pendingRequest ?? undefined,
-        worktreePath: j.worktreePath ?? undefined,
-        branchName: j.branchName ?? undefined,
-        logPath: j.logPath
-      };
-    });
+    const summaries = jobs.map((j) => ({
+      jobId: j.jobId,
+      kind: j.kind,
+      mode: j.mode,
+      model: j.model ?? undefined,
+      effort: j.effort ?? undefined,
+      serviceTier: j.serviceTier ?? undefined,
+      status: j.status,
+      phase: j.phase,
+      threadId: j.threadId,
+      turnId: j.turnId,
+      conversationId: j.conversationId,
+      elapsedMs: computeJobElapsedMs(j, now),
+      tokenUsage: j.tokenUsage ?? undefined,
+      lastEvent: j.lastEvent,
+      recentEvents: Array.isArray(j.recentEvents) && j.recentEvents.length > 0 ? j.recentEvents : undefined,
+      filesChanged: j.filesChanged ?? [],
+      pendingRequest: j.pendingRequest ?? undefined,
+      worktreePath: j.worktreePath ?? undefined,
+      branchName: j.branchName ?? undefined,
+      logPath: j.logPath
+    }));
 
     const activeCount = summaries.filter((s) => s.status === "running" || s.status === "awaiting_input").length;
     return {

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codex 控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-top">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 128 128" aria-hidden="true">
+          <defs>
+            <linearGradient id="cbGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#1e1b4b"/>
+              <stop offset="55%" stop-color="#0f172a"/>
+              <stop offset="100%" stop-color="#083344"/>
+            </linearGradient>
+          </defs>
+          <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#cbGrad)" stroke="#818cf8" stroke-width="5"/>
+          <path d="M47 44L29 64L47 84" fill="none" stroke="#38bdf8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M81 44L99 64L81 84" fill="none" stroke="#34d399" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M71 38L57 90" fill="none" stroke="#fbbf24" stroke-width="7" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-title">Codex 控制台</span>
+      </div>
+      <div class="top-actions">
+        <button class="quota-pill empty" id="quotaPill" type="button" title="按需查询 Codex 实时剩余额度（不常驻后台进程）">
+          <span class="quota-track"><span class="quota-fill" id="quotaFill"></span></span>
+          <span id="quotaText"><span class="quota-pct">查额度</span></span>
+        </button>
+        <button class="icon-btn" id="settingsBtn" type="button" title="执行偏好与 Stop 门禁设置" aria-expanded="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span class="cfg-dot" id="settingsActiveDot"></span>
+        </button>
+        <button class="icon-btn" id="refreshBtn" type="button" title="刷新全部状态">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="nav-bar">
+      <div class="nav-tabs" role="tablist">
+        <button class="nav-tab active" id="navJobs" type="button" role="tab" aria-selected="true">
+          <svg class="tab-ico-session" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+          </svg>
+          <span>本会话</span>
+          <span class="nav-badge" id="navJobsBadge" style="display:none;">0</span>
+        </button>
+        <button class="nav-tab" id="navDiff" type="button" role="tab" aria-selected="false">
+          <svg class="tab-ico-diff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/>
+          </svg>
+          <span>Diff</span>
+          <span class="nav-badge" id="navDiffBadge">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Floating Settings Popover -->
+  <div class="settings-backdrop" id="settingsBackdrop"></div>
+  <section class="settings-popover" id="settingsPopover" role="dialog" aria-label="执行偏好与门禁设置">
+    <div class="pop-head">
+      <div class="pop-title">
+        <span class="pop-title-ico">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+          </svg>
+        </span>
+        <span>工作区执行偏好</span>
+      </div>
+      <button class="btn xs ghost" id="settingsCloseBtn" type="button">关闭</button>
+    </div>
+    <div class="pop-body">
+      <div class="pop-row">
+        <label class="pop-key" for="cfgWorkspaceSelect">
+          <svg style="color:var(--sky);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>目标项目</span>
+        </label>
+        <div class="pop-select-wrap">
+          <select class="pop-select" id="cfgWorkspaceSelect"></select>
+          <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+        </div>
+      </div>
+
+      <div class="pop-row">
+        <label class="pop-key" for="cfgModelSelect">
+          <svg style="color:var(--indigo);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+          <span>默认模型</span>
+        </label>
+        <div class="pop-select-wrap">
+          <select class="pop-select mono" id="cfgModelSelect"></select>
+          <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+        </div>
+      </div>
+
+      <div class="pop-row">
+        <label class="pop-key" for="cfgEffortSelect">
+          <svg style="color:var(--violet);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span>思考深度</span>
+        </label>
+        <div class="pop-select-wrap">
+          <select class="pop-select" id="cfgEffortSelect"></select>
+          <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+        </div>
+      </div>
+
+      <div class="pop-row">
+        <span class="pop-key">
+          <svg style="color:var(--amber);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>响应速度</span>
+        </span>
+        <div class="seg-sm" id="cfgTierSeg"></div>
+      </div>
+
+      <div class="pop-row">
+        <div style="min-width:0;">
+          <div class="pop-key">
+            <svg style="color:var(--emerald);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>Stop 审查门禁</span>
+          </div>
+          <div style="font-size:10.8px;color:var(--soft);margin-top:2px;padding-left:19px;">结束前自动触发 Codex 审查未提交改动</div>
+        </div>
+        <button class="switch-btn" id="cfgStopGateSwitch" type="button" aria-pressed="false" aria-label="切换 Stop 审查门禁">
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </button>
+      </div>
+
+      <div class="pop-foot">
+        <span id="cfgFootHint">持久化至工作区，供 /codex 与右侧续聊共享</span>
+        <button class="btn xs ghost" id="cfgResetBtn" type="button" style="display:none;color:var(--indigo);">恢复继承</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="canvas">
+    <div class="alert warn" id="versionBanner"></div>
+    <div class="alert" id="alertBar"></div>
+
+    <!-- VIEW 1: LIVE COMPANION MONITOR (CURRENT SESSION / PROJECT BROWSER) -->
+    <div class="view active" id="viewJobs">
+      <section class="ctx-strip" id="ctxStrip"></section>
+      <section class="zone-stack" id="jobsList"></section>
+    </div>
+
+    <!-- VIEW 2: DIFF VIEWER -->
+    <div class="view" id="viewDiff">
+      <div class="diff-kpi">
+        <div style="min-width:0;">
+          <div style="font-size:12.5px;font-weight:640;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="diffTitle">工作区 Diff</div>
+          <div class="diff-nums" id="diffStats" style="margin-top:2px;"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button class="btn xs violet" id="diffResetBtn" type="button" style="display:none;">回主工作区</button>
+          <button class="icon-btn" id="diffRefreshBtn" type="button" title="刷新 Git Diff">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="diffArea" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

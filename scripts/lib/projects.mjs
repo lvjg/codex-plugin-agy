@@ -3,42 +3,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { listTrackedWorkspaceRoots } from "./state-store.mjs";
-import { canonicalizePath, resolveWorkspaceRoot } from "./workspace.mjs";
+import { canonicalizePath, normalizePathInput, resolveWorkspaceRoot } from "./workspace.mjs";
 
 const DEFAULT_CODEX_CONFIG_PATH = path.join(os.homedir(), ".codex", "config.toml");
 const DEFAULT_AGY_CONFIG_PATH = path.join(os.homedir(), ".gemini", "config", "config.json");
-
-function expandHome(inputPath) {
-  const s = String(inputPath ?? "").trim();
-  if (!s) {
-    return "";
-  }
-  if (s === "~") {
-    return os.homedir();
-  }
-  if (s.startsWith("~/") || s.startsWith("~\\")) {
-    return path.join(os.homedir(), s.slice(2));
-  }
-  return s;
-}
-
-function normalizeUriOrPath(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) {
-    return "";
-  }
-  if (s.startsWith("file://")) {
-    try {
-      s = decodeURIComponent(new URL(s).pathname);
-      if (process.platform === "win32" && /^\/[A-Za-z]:/.test(s)) {
-        s = s.slice(1);
-      }
-    } catch {
-      return "";
-    }
-  }
-  return expandHome(s);
-}
 
 function isExistingDirectory(dirPath) {
   try {
@@ -83,7 +51,7 @@ export function listKnownProjects(options = {}) {
   const byCanonical = new Map();
 
   const addCandidate = (rawPath, source, lastUsedAt = null, jobCount = 0) => {
-    const normalized = normalizeUriOrPath(rawPath);
+    const normalized = normalizePathInput(rawPath);
     if (!normalized) {
       return;
     }
@@ -144,7 +112,7 @@ export function listKnownProjects(options = {}) {
 export function resolveProjectCwd(options = {}) {
   const rawCwd = typeof options.cwd === "string" ? options.cwd.trim() : "";
   if (rawCwd) {
-    return path.resolve(normalizeUriOrPath(rawCwd));
+    return path.resolve(normalizePathInput(rawCwd));
   }
 
   const rawProject = typeof options.project === "string" ? options.project.trim() : "";
@@ -152,7 +120,7 @@ export function resolveProjectCwd(options = {}) {
     return null;
   }
 
-  const expanded = normalizeUriOrPath(rawProject);
+  const expanded = normalizePathInput(rawProject);
   if (path.isAbsolute(expanded) && isExistingDirectory(expanded)) {
     return path.resolve(expanded);
   }

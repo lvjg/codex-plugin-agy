@@ -100,6 +100,15 @@ export function isJobActive(job) {
   );
 }
 
+export function computeJobElapsedMs(job, nowMs = Date.now()) {
+  if (typeof job?.elapsedMs === "number" && Number.isFinite(job.elapsedMs) && job.completedAt) {
+    return Math.max(0, job.elapsedMs);
+  }
+  const startMs = job?.startedAt ? Date.parse(job.startedAt) : nowMs;
+  const endMs = job?.completedAt ? Date.parse(job.completedAt) : nowMs;
+  return Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : 0;
+}
+
 export function normalizePersistedJob(job) {
   if (!job) {
     return null;
