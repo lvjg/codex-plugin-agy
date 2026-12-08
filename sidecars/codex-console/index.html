@@ -561,124 +561,39 @@
     }
     .link-btn:hover { background: var(--accent-soft); }
 
-    /* Actionable Inbox Cards */
-    .inbox-list {
+    /* Session History Toolbar */
+    .sec-bar {
       display: flex;
-      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
       gap: 8px;
+      padding: 0 2px;
     }
-    .inbox-card {
+    .sec-bar-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--soft);
+    }
+    .empty-compact {
       background: var(--card-bg);
       border-radius: var(--radius);
       box-shadow: var(--shadow-card);
-      border-left: 3px solid var(--accent);
-      padding: 10px 12px;
+      padding: 18px 14px;
+      text-align: center;
       display: flex;
       flex-direction: column;
-      gap: 8px;
-    }
-    .inbox-card.warn { border-left-color: var(--warn); }
-    .inbox-card.err { border-left-color: var(--err); }
-    .inbox-head {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .inbox-head-l {
-      min-width: 0;
-      flex: 1;
-    }
-    .inbox-kicker {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--soft);
-      margin-bottom: 2px;
-    }
-    .inbox-kicker.warn { color: var(--warn); }
-    .inbox-kicker.err { color: var(--err); }
-    .inbox-kicker.accent { color: var(--accent); }
-    .inbox-title {
-      font-size: 12.5px;
-      font-weight: 560;
-      color: var(--ink);
-      line-height: 1.4;
-      overflow-wrap: anywhere;
-    }
-    .dismiss-btn {
-      border: none;
-      background: transparent;
-      color: var(--faint);
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-    .dismiss-btn:hover { background: var(--hover); color: var(--ink-2); }
-
-    /* Collapsible Recent Codex Sessions */
-    .sessions-fold {
-      display: flex;
-      flex-direction: column;
-    }
-    .sessions-fold > summary {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 7px 4px;
-      cursor: pointer;
-      list-style: none;
-      user-select: none;
-      border-radius: 7px;
-      transition: background 120ms var(--ease);
-    }
-    .sessions-fold > summary::-webkit-details-marker { display: none; }
-    .sessions-fold > summary:hover { background: var(--hover); }
-    .sessions-sum-l {
-      display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 11.5px;
+    }
+    .empty-compact-title {
+      font-size: 12.5px;
       font-weight: 600;
-      color: var(--soft);
+      color: var(--ink-2);
     }
-    .sessions-fold > summary .chev {
-      width: 12px;
-      height: 12px;
-      color: var(--faint);
-      transition: transform 140ms var(--ease);
-    }
-    .sessions-fold[open] > summary .chev { transform: rotate(90deg); }
-    .sessions-cnt {
-      font-family: var(--mono);
-      font-size: 10.5px;
-      font-weight: 500;
-      color: var(--faint);
-      font-variant-numeric: tabular-nums;
-    }
-    .sessions-controls {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 2px 2px 7px;
-    }
-    .sessions-empty {
-      padding: 14px 12px;
-      text-align: center;
+    .empty-compact-desc {
       font-size: 11.5px;
       color: var(--soft);
-      background: var(--card-bg);
-      border-radius: var(--radius);
-      box-shadow: var(--shadow-card);
+      line-height: 1.45;
     }
     .seg-cnt {
       font-family: var(--mono);
@@ -1834,10 +1749,7 @@
         hostWorkspace: "",
         selectedWorkspace: "",
         conversationId: (window.sidecar && window.sidecar.conversationId) || "",
-        scope: "all", // all | current (used inside Recent Sessions drawer)
-        sessionsMode: "threads", // threads | all
-        sessionsOpen: false,
-        dismissedInbox: new Set(),
+        scope: "current", // current | all
         launchMode: "rescue", // rescue | review | adversarial
         selectedModel: "",
         selectedEffort: "",
@@ -2116,14 +2028,13 @@
         }
 
         const badge = $("navJobsBadge");
-        const inboxItems = collectInboxItems(data.jobs || []);
-        const badgeNum = activeCount > 0 ? activeCount : inboxItems.length;
-        if (badgeNum > 0) {
+        if (activeCount > 0) {
           badge.style.display = "inline-flex";
-          badge.textContent = String(badgeNum);
-          badge.classList.toggle("live", activeCount > 0);
+          badge.textContent = String(activeCount);
+          badge.classList.add("live");
         } else {
           badge.style.display = "none";
+          badge.classList.remove("live");
         }
 
         if (data.workingTree && typeof data.workingTree.filesCount === "number") {
@@ -2378,128 +2289,15 @@
         return job.jobId;
       }
 
-      function collectInboxItems(jobs) {
-        const items = [];
-        const now = Date.now();
-        const ONE_DAY = 24 * 60 * 60 * 1000;
-        for (const j of jobs) {
-          if (j.status === "running" || j.status === "awaiting_input") continue;
-          if (state.dismissedInbox.has(j.jobId)) continue;
-          if (j.worktreeExists) {
-            items.push({ kind: "worktree", job: j });
-            continue;
-          }
-          if (j.status === "completed" && j.structuredReview && Array.isArray(j.structuredReview.findings) && j.structuredReview.findings.length > 0) {
-            items.push({ kind: "findings", job: j });
-            continue;
-          }
-          if (j.status === "failed" || j.status === "stale") {
-            const ts = Date.parse(j.completedAt || j.updatedAt || j.startedAt || "");
-            if (Number.isFinite(ts) && now - ts <= ONE_DAY) {
-              items.push({ kind: "failed", job: j });
-            }
-          }
-        }
-        return items.slice(0, 5);
-      }
-
-      function renderInboxCard(item) {
-        const job = item.job;
-        const headline = getJobHeadline(job);
-        const relTime = formatRelativeTime(job.completedAt || job.updatedAt || job.startedAt);
-        const dismissBtn = `<button type="button" class="dismiss-btn" data-dismiss-inbox="${esc(job.jobId)}" title="暂时隐藏此待办">${ICON_ERR}</button>`;
-
-        if (item.kind === "worktree") {
-          const confirming = state.confirmCleanupJobId === job.jobId;
-          return `<article class="inbox-card">
-            <div class="inbox-head">
-              <div class="inbox-head-l">
-                <div class="inbox-kicker accent">待处理分支${relTime ? " · " + esc(relTime) : ""}</div>
-                <div class="inbox-title">${esc(headline)}</div>
-              </div>
-              ${dismissBtn}
-            </div>
-            <div class="wt-branch">${ICON_BRANCH}<span>${esc(job.branchName || "隔离 Worktree")}</span></div>
-            <div class="action-grid">
-              <button class="btn xs" data-wt-diff="${esc(job.jobId)}" type="button">查看 Diff</button>
-              <button class="btn xs soft" data-wt-merge="${esc(job.jobId)}" type="button">合并回主分支</button>
-              ${confirming
-                ? `<button class="btn xs danger" data-wt-clean-confirm="${esc(job.jobId)}" type="button">确认删除</button><button class="btn xs ghost" data-wt-clean-cancel="${esc(job.jobId)}" type="button">取消</button>`
-                : `<button class="btn xs danger" data-wt-clean="${esc(job.jobId)}" type="button">清理</button>`}
-            </div>
-          </article>`;
-        }
-
-        if (item.kind === "findings") {
-          const rev = job.structuredReview;
-          const findings = rev.findings;
-          const selectedSet = state.selectedFindings.get(job.jobId) || new Set(findings.map((_, i) => i));
-          state.selectedFindings.set(job.jobId, selectedSet);
-          const hasHigh = findings.some((f) => f.severity === "critical" || f.severity === "high");
-          return `<article class="inbox-card ${hasHigh ? "err" : "warn"}">
-            <div class="inbox-head">
-              <div class="inbox-head-l">
-                <div class="inbox-kicker ${hasHigh ? "err" : "warn"}">待修复审查发现 · ${findings.length} 项${relTime ? " · " + esc(relTime) : ""}</div>
-                <div class="inbox-title">${esc(rev.summary || headline)}</div>
-              </div>
-              ${dismissBtn}
-            </div>
-            <div class="findings-bar">
-              <span>已选 ${selectedSet.size} / ${findings.length} 项</span>
-              <button class="btn xs ghost" data-toggle-findings="${esc(job.jobId)}" type="button">${selectedSet.size === findings.length ? "取消全选" : "全选"}</button>
-            </div>
-            <div class="findings-list">${findings
-              .map((f, i) => {
-                const loc = f.file ? f.file + (f.line_start ? ":" + f.line_start : "") : "";
-                return `<div class="finding">
-                  <div class="finding-top">
-                    <input type="checkbox" data-finding-cb="${esc(job.jobId)}" data-finding-idx="${i}" ${selectedSet.has(i) ? "checked" : ""} />
-                    <div class="finding-main">
-                      <div class="finding-title-row">
-                        <span class="sev ${esc(f.severity || "low")}">${esc(f.severity || "info")}</span>
-                        <strong>${esc(f.title || "")}</strong>
-                        ${loc ? `<span class="file-pill" data-copy="${esc(loc)}" title="点击复制位置">${esc(loc)}</span>` : ""}
-                      </div>
-                      ${f.recommendation ? `<div class="finding-body">${esc(f.recommendation)}</div>` : ""}
-                    </div>
-                  </div>
-                </div>`;
-              })
-              .join("")}</div>
-            <div class="action-grid">
-              <button class="btn xs primary" data-fix-agy="${esc(job.jobId)}" type="button">交给 Antigravity 修复</button>
-              <button class="btn xs" data-fix-codex="${esc(job.jobId)}" type="button">交给 Codex 修复</button>
-            </div>
-          </article>`;
-        }
-
-        return `<article class="inbox-card err">
-          <div class="inbox-head">
-            <div class="inbox-head-l">
-              <div class="inbox-kicker err">${job.status === "stale" ? "任务已失活" : "执行失败"}${relTime ? " · " + esc(relTime) : ""}</div>
-              <div class="inbox-title">${esc(headline)}</div>
-            </div>
-            ${dismissBtn}
-          </div>
-          ${job.error ? `<div class="error-box">${esc(job.error)}</div>` : ""}
-          <div class="action-grid">
-            <button class="btn xs" data-retry-job="${esc(job.jobId)}" type="button">重试</button>
-          </div>
-        </article>`;
-      }
-
       function renderWorkingTreeCard(wt) {
         const eff = wt || state.lastDiffSummary;
         if (!eff) {
-          return `<div class="changes-clean">
-            <div class="changes-clean-l"><span>正在检测工作区改动…</span></div>
-            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起新任务 ›</button>
-          </div>`;
+          return "";
         }
         if (!eff.isGit) {
           return `<div class="changes-clean">
             <div class="changes-clean-l"><span>当前目录非 Git 仓库</span></div>
-            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起新任务 ›</button>
+            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起任务 ›</button>
           </div>`;
         }
         if (eff.filesCount === 0) {
@@ -2508,7 +2306,7 @@
               <span class="st-glyph completed" style="margin-top:0;">${ICON_OK}</span>
               <span><strong>工作区干净</strong> · 暂无未提交改动</span>
             </div>
-            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起新任务 ›</button>
+            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起任务 ›</button>
           </div>`;
         }
         const previewNames = (eff.sampleFiles || []).map((f) => String(f).split("/").pop()).filter(Boolean);
@@ -2526,26 +2324,10 @@
           </div>
           ${previewNames.length ? `<div class="changes-files" title="${esc((eff.sampleFiles || []).join("\n"))}">${esc(previewNames.join(" · ") + more)}</div>` : ""}
           <div class="changes-actions">
-            <button class="btn xs primary" data-start-review="standard" type="button">审查改动</button>
-            <button class="btn xs" data-start-review="adversarial" type="button">对抗审查</button>
-            <button class="btn xs ghost" id="changesOpenDiffBtn" type="button">查看 Diff</button>
+            <button class="btn xs" id="changesOpenDiffBtn" type="button">查看 Diff</button>
+            <button class="btn xs soft" data-start-review="standard" type="button">审查改动</button>
           </div>
         </section>`;
-      }
-
-      function groupSessionsByThread(historyJobs) {
-        const byThread = new Map();
-        for (const j of historyJobs) {
-          if (j.ephemeral || !j.threadId) continue;
-          const existing = byThread.get(j.threadId);
-          if (!existing) {
-            byThread.set(j.threadId, { ...j, turnsCount: 1 });
-          } else {
-            existing.turnsCount += 1;
-            if (!existing.threadName && j.threadName) existing.threadName = j.threadName;
-          }
-        }
-        return [...byThread.values()];
       }
 
       function renderStepper(events, jobId, fallbackLiveText) {
@@ -2724,37 +2506,23 @@
           if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
             const rev = job.structuredReview;
             const findings = rev.findings;
-            const selectedSet = state.selectedFindings.get(job.jobId) || new Set(findings.map((_, i) => i));
-            state.selectedFindings.set(job.jobId, selectedSet);
             inner += `<div class="verdict-box"><strong>${esc(rev.verdict || "审查结论")}</strong> — ${esc(rev.summary || "")}</div>`;
             if (findings.length > 0) {
-              inner += `<div class="findings-bar">
-                <span>已选 ${selectedSet.size} / ${findings.length} 项发现</span>
-                <button class="btn xs ghost" data-toggle-findings="${esc(job.jobId)}" type="button">${selectedSet.size === findings.length ? "取消全选" : "全选"}</button>
-              </div>`;
               inner += `<div class="findings-list">${findings
-                .map((f, i) => {
+                .map((f) => {
                   const loc = f.file ? f.file + (f.line_start ? ":" + f.line_start : "") : "";
                   return `<div class="finding">
-                    <div class="finding-top">
-                      <input type="checkbox" data-finding-cb="${esc(job.jobId)}" data-finding-idx="${i}" ${selectedSet.has(i) ? "checked" : ""} />
-                      <div class="finding-main">
-                        <div class="finding-title-row">
-                          <span class="sev ${esc(f.severity || "low")}">${esc(f.severity || "info")}</span>
-                          <strong>${esc(f.title || "")}</strong>
-                          ${loc ? `<span class="file-pill" data-copy="${esc(loc)}" title="点击复制位置">${esc(loc)}</span>` : ""}
-                        </div>
-                        ${f.recommendation ? `<div class="finding-body">${esc(f.recommendation)}</div>` : ""}
+                    <div class="finding-main">
+                      <div class="finding-title-row">
+                        <span class="sev ${esc(f.severity || "low")}">${esc(f.severity || "info")}</span>
+                        <strong>${esc(f.title || "")}</strong>
+                        ${loc ? `<span class="file-pill" data-copy="${esc(loc)}" title="点击复制位置">${esc(loc)}</span>` : ""}
                       </div>
+                      ${f.recommendation ? `<div class="finding-body">${esc(f.recommendation)}</div>` : ""}
                     </div>
                   </div>`;
                 })
                 .join("")}</div>`;
-              inner += `<div class="action-grid">
-                <button class="btn sm primary" data-fix-agy="${esc(job.jobId)}" type="button">交给 Antigravity 修复</button>
-                <button class="btn sm" data-fix-codex="${esc(job.jobId)}" type="button">交给 Codex 修复</button>
-                <button class="btn sm ghost" data-ask-job="${esc(job.jobId)}" type="button">追问</button>
-              </div>`;
             }
           } else if (job.status === "completed" && (job.reviewText || job.finalMessage)) {
             const txt = (job.reviewText || job.finalMessage || "").trim().slice(0, 700);
@@ -2871,18 +2639,13 @@
         const hasConv = Boolean(convId);
 
         const liveJobs = allJobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
-        const inboxItems = collectInboxItems(allJobs);
         const historyAll = allJobs.filter((j) => j.status !== "running" && j.status !== "awaiting_input");
-        const scopedHistory = (hasConv && state.scope === "current")
-          ? historyAll.filter((j) => isJobInCurrentConv(j, convId))
-          : historyAll;
-        const threadSessions = groupSessionsByThread(scopedHistory);
-        const displayHistory = state.sessionsMode === "threads" ? threadSessions : scopedHistory;
-        const totalThreadCount = groupSessionsByThread(historyAll).length;
+        const historyCurrent = hasConv ? historyAll.filter((j) => isJobInCurrentConv(j, convId)) : [];
+        const visibleHistory = (hasConv && state.scope === "current") ? historyCurrent : historyAll;
 
         let html = "";
 
-        // Zone 1: Live Spotlight (only when running or awaiting approval)
+        // 1. Live running / awaiting approval Codex tasks (top priority)
         if (liveJobs.length > 0) {
           html += `<div class="day-section">
             <div class="day-label"><span>进行中</span><span>${liveJobs.length}</span></div>
@@ -2890,74 +2653,48 @@
           </div>`;
         }
 
-        // Zone 2: Actionable Inbox (only when unclosed items exist)
-        if (inboxItems.length > 0) {
-          html += `<div class="day-section">
-            <div class="day-label"><span>待处理</span><span>${inboxItems.length}</span></div>
-            <div class="inbox-list">${inboxItems.map(renderInboxCard).join("")}</div>
-          </div>`;
-        }
-
-        // Zone 3: Context-Aware Workspace Changes Card
-        html += renderWorkingTreeCard(data.workingTree);
-
-        // Zone 4: Collapsible Recent Codex Sessions (native Codex CLI titles, deduplicated by thread)
-        if (historyAll.length > 0) {
-          const curHistCount = hasConv ? historyAll.filter((j) => isJobInCurrentConv(j, convId)).length : 0;
-          const summaryLabel = state.sessionsMode === "threads" ? "最近 Codex 会话" : "最近执行记录";
-          const summaryCount = state.sessionsMode === "threads" ? totalThreadCount : historyAll.length;
-          let drawerBody = `<div class="sessions-controls">
-            <div class="seg-sm">
-              <button type="button" class="${state.sessionsMode === "threads" ? "active" : ""}" data-sess-mode="threads">会话<span class="seg-cnt">${threadSessions.length}</span></button>
-              <button type="button" class="${state.sessionsMode === "all" ? "active" : ""}" data-sess-mode="all">全部<span class="seg-cnt">${scopedHistory.length}</span></button>
-            </div>
+        // 2. Current conversation's historical Codex tasks (primary history view, with lightweight repo toggle)
+        const secTitle = (hasConv && state.scope === "current") ? "本会话任务" : "本仓库历史";
+        html += `<div class="day-section">
+          <div class="sec-bar">
+            <span class="sec-bar-title">${esc(secTitle)}${visibleHistory.length ? " · " + visibleHistory.length : ""}</span>
             ${hasConv ? `<div class="seg-sm">
-              <button type="button" class="${state.scope === "current" ? "active" : ""}" data-sess-scope="current">当前会话<span class="seg-cnt">${curHistCount}</span></button>
+              <button type="button" class="${state.scope === "current" ? "active" : ""}" data-sess-scope="current">当前会话<span class="seg-cnt">${historyCurrent.length}</span></button>
               <button type="button" class="${state.scope === "all" ? "active" : ""}" data-sess-scope="all">本仓库<span class="seg-cnt">${historyAll.length}</span></button>
             </div>` : ""}
           </div>`;
-          if (displayHistory.length === 0) {
-            drawerBody += `<div class="sessions-empty">${
-              state.sessionsMode === "threads"
-                ? "当前范围内暂无持久化 Codex 会话（临时审查可在「全部」中查看）"
-                : "当前会话暂无历史记录"
-            }</div>`;
-          } else {
-            drawerBody += `<div class="history-group">${displayHistory.slice(0, 12).map(renderHistoryRow).join("")}</div>`;
-          }
 
-          html += `<details class="sessions-fold" id="sessionsFold" ${state.sessionsOpen ? "open" : ""}>
-            <summary>
-              <span class="sessions-sum-l">${ICON_CHEV}<span>${esc(summaryLabel)}</span></span>
-              <span class="sessions-cnt">${summaryCount}</span>
-            </summary>
-            ${drawerBody}
-          </details>`;
+        if (visibleHistory.length === 0) {
+          const hasOtherRepoHistory = hasConv && state.scope === "current" && historyAll.length > 0;
+          html += `<div class="empty-compact">
+            <div class="empty-compact-title">${hasConv && state.scope === "current" ? "当前主会话暂无 Codex 任务" : "本仓库暂无 Codex 任务记录"}</div>
+            <div class="empty-compact-desc">在左侧对话委派 Codex 后，实时进度与执行记录将在此同步显示。</div>
+            ${hasOtherRepoHistory ? `<button type="button" class="link-btn" id="showAllRepoBtn">查看本仓库历史 (${historyAll.length}) ›</button>` : ""}
+          </div>`;
+        } else {
+          html += `<div class="history-group">${visibleHistory.slice(0, 15).map(renderHistoryRow).join("")}</div>`;
         }
+        html += `</div>`;
+
+        // 3. Compact Workspace Changes card (companion context strip)
+        html += renderWorkingTreeCard(data.workingTree);
 
         container.innerHTML = html;
         bindJobHandlers(data.workspaceRoot, allJobs);
 
-        const fold = $("sessionsFold");
-        if (fold) {
-          fold.ontoggle = () => {
-            state.sessionsOpen = fold.open;
-          };
-        }
-        container.querySelectorAll("[data-sess-mode]").forEach((btn) => {
-          btn.onclick = () => {
-            state.sessionsMode = btn.getAttribute("data-sess-mode") || "threads";
-            state.sessionsOpen = true;
-            renderJobs(data, { forceRender: true });
-          };
-        });
         container.querySelectorAll("[data-sess-scope]").forEach((btn) => {
           btn.onclick = () => {
-            state.scope = btn.getAttribute("data-sess-scope") || "all";
-            state.sessionsOpen = true;
+            state.scope = btn.getAttribute("data-sess-scope") || "current";
             renderJobs(data, { forceRender: true });
           };
         });
+        const showAllBtn = $("showAllRepoBtn");
+        if (showAllBtn) {
+          showAllBtn.onclick = () => {
+            state.scope = "all";
+            renderJobs(data, { forceRender: true });
+          };
+        }
         const cleanBtn = $("cleanGoLaunchBtn");
         if (cleanBtn) {
           cleanBtn.onclick = () => {
@@ -2990,7 +2727,7 @@
                 serviceTier: state.selectedTier || undefined,
                 conversationId: syncConversationId() || undefined
               });
-              showToast(d.ok ? (mode === "adversarial" ? "已启动对抗审查" : "已启动代码审查") : (d.error || "启动失败"));
+              showToast(d.ok ? "已启动代码审查" : (d.error || "启动失败"));
               if (d.ok) pollNow(true);
             } catch {
               showToast("启动审查请求失败");
@@ -2998,14 +2735,6 @@
               btn.disabled = false;
               btn.textContent = origText;
             }
-          };
-        });
-        container.querySelectorAll("[data-dismiss-inbox]").forEach((btn) => {
-          btn.onclick = () => {
-            const jobId = btn.getAttribute("data-dismiss-inbox");
-            if (jobId) state.dismissedInbox.add(jobId);
-            renderHero(data);
-            renderJobs(data, { forceRender: true });
           };
         });
 
@@ -3178,77 +2907,6 @@
           btn.onclick = () => submitAnswer(btn.getAttribute("data-answer-btn"), btn.getAttribute("data-req-id"), btn);
         });
 
-        document.querySelectorAll("[data-finding-cb]").forEach((cb) => {
-          cb.onchange = () => {
-            const jobId = cb.getAttribute("data-finding-cb");
-            const idx = Number(cb.getAttribute("data-finding-idx"));
-            const set = state.selectedFindings.get(jobId) || new Set();
-            if (cb.checked) set.add(idx);
-            else set.delete(idx);
-            state.selectedFindings.set(jobId, set);
-            if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
-          };
-        });
-
-        document.querySelectorAll("[data-toggle-findings]").forEach((btn) => {
-          btn.onclick = () => {
-            const jobId = btn.getAttribute("data-toggle-findings");
-            const findings = byId.get(jobId)?.structuredReview?.findings || [];
-            const cur = state.selectedFindings.get(jobId) || new Set();
-            const next = cur.size === findings.length ? new Set() : new Set(findings.map((_, i) => i));
-            state.selectedFindings.set(jobId, next);
-            if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
-          };
-        });
-
-        const buildFixPrompt = (jobId, target) => {
-          const findings = byId.get(jobId)?.structuredReview?.findings || [];
-          const picked = Array.from(state.selectedFindings.get(jobId) || []).sort((a, b) => a - b);
-          const items = (picked.length ? picked : findings.map((_, i) => i))
-            .map((i) => findings[i])
-            .filter(Boolean)
-            .map((f, n) => `${n + 1}. [${f.severity}] ${f.title}${f.file ? ` (${f.file}:${f.line_start || ""})` : ""}`)
-            .join("\n");
-          return target === "codex"
-            ? `/codex rescue 请根据审查任务 ${jobId} 的以下问题进行修复并运行验证：\n${items}`
-            : `请根据 Codex 审查任务 ${jobId} 的以下发现，在当前仓库中直接修复并验证：\n${items}`;
-        };
-
-        document.querySelectorAll("[data-fix-agy]").forEach((btn) => {
-          btn.onclick = () => sendToChat(buildFixPrompt(btn.getAttribute("data-fix-agy"), "agy"));
-        });
-        document.querySelectorAll("[data-fix-codex]").forEach((btn) => {
-          btn.onclick = async () => {
-            const jobId = btn.getAttribute("data-fix-codex");
-            const findings = byId.get(jobId)?.structuredReview?.findings || [];
-            const picked = Array.from(state.selectedFindings.get(jobId) || []).sort((a, b) => a - b);
-            const items = (picked.length ? picked : findings.map((_, i) => i))
-              .map((i) => findings[i])
-              .filter(Boolean)
-              .map((f, n) => `${n + 1}. [${f.severity}] ${f.title}${f.file ? ` (${f.file}:${f.line_start || ""})` : ""}`)
-              .join("\n");
-            btn.disabled = true;
-            try {
-              const d = await postBackendAction("/api/task", {
-                workspace: ws,
-                prompt: `请根据审查任务 ${jobId} 的以下问题进行修复并运行验证：\n${items}`,
-                model: state.selectedModel || undefined,
-                effort: state.selectedEffort || undefined,
-                serviceTier: state.selectedTier || undefined,
-                conversationId: syncConversationId() || undefined
-              });
-              showToast(d.ok ? "已启动 Codex 修复任务" : (d.error || "启动失败"));
-              if (d.ok) pollNow(true);
-            } catch {
-              showToast("启动修复请求失败");
-            } finally {
-              btn.disabled = false;
-            }
-          };
-        });
-        document.querySelectorAll("[data-ask-job]").forEach((btn) => {
-          btn.onclick = () => sendToChat(`请查看 Codex 任务 ${btn.getAttribute("data-ask-job")} 的结果并总结下一步建议。`);
-        });
         document.querySelectorAll("[data-wt-diff]").forEach((btn) => {
           btn.onclick = () => {
             state.diffJobId = btn.getAttribute("data-wt-diff") || "";
