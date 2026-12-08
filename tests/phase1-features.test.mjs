@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CodexJobManager, validateImagePaths } from "../scripts/lib/job-manager.mjs";
-import { listKnownProjects, parseCodexConfigProjects, resolveProjectCwd } from "../scripts/lib/projects.mjs";
+import { isSidecarEnabled, listKnownProjects, parseCodexConfigProjects, resolveProjectCwd } from "../scripts/lib/projects.mjs";
 import { createTempGitRepo, withTempPluginData } from "./test-helpers.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -28,9 +28,17 @@ test("Phase 1: codex_setup returns dynamic models, rate limits, projects, sideca
   );
   fs.writeFileSync(
     agyCfg,
-    JSON.stringify({ sidecars: { "codex-bridge/codex-console": { enabled: true } } }),
+    JSON.stringify({
+      sidecars: {
+        "codex-bridge/codex-console": { projectId: "proj-1", schemaVersion: 1 },
+        "codex-bridge/disabled": { enabled: false }
+      }
+    }),
     "utf8"
   );
+  assert.equal(isSidecarEnabled("codex-bridge/codex-console", agyCfg), true);
+  assert.equal(isSidecarEnabled("codex-bridge/disabled", agyCfg), false);
+  assert.equal(isSidecarEnabled("codex-bridge/missing", agyCfg), false);
 
   const manager = new CodexJobManager({
     pluginRoot: PLUGIN_ROOT,

@@ -200,7 +200,11 @@ export function isSidecarEnabled(
   try {
     const raw = fs.readFileSync(configPath, "utf8");
     const parsed = JSON.parse(raw);
-    return Boolean(parsed?.sidecars?.[sidecarId]?.enabled);
+    const entry = parsed?.sidecars?.[sidecarId];
+    if (!entry || typeof entry !== "object") {
+      return false;
+    }
+    return entry.enabled !== false;
   } catch {
     return false;
   }
