@@ -6,129 +6,158 @@
   <title>Codex 控制台</title>
   <style>
     :root {
-      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Segoe UI", sans-serif;
-      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+      --mono: ui-monospace, "SF Mono", "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace;
       --fs: var(--font-size-base, var(--font-size, 13px));
-      --bg: var(--background, #ffffff);
-      --ink: var(--foreground, #18181b);
-      --ink-2: color-mix(in srgb, var(--ink) 80%, var(--bg));
-      --soft: var(--muted-foreground, color-mix(in srgb, var(--ink) 54%, var(--bg)));
-      --surface: var(--card, color-mix(in srgb, var(--ink) 2.5%, var(--bg)));
-      --surface-hover: color-mix(in srgb, var(--ink) 4.5%, var(--bg));
-      --muted: var(--muted, color-mix(in srgb, var(--ink) 5.5%, var(--bg)));
+
+      /* 4-Tier Surface Hierarchy synced to Antigravity host CSS variables */
+      --bg: var(--background, #f7f6f2);
+      --ink: var(--foreground, #1c1917);
+      --ink-2: color-mix(in srgb, var(--ink) 78%, var(--bg));
+      --soft: var(--muted-foreground, color-mix(in srgb, var(--ink) 52%, var(--bg)));
+      --faint: color-mix(in srgb, var(--ink) 34%, var(--bg));
+
+      --card-bg: var(--card, #ffffff);
+      --well: var(--muted, color-mix(in srgb, var(--ink) 4.5%, var(--bg)));
+      --hover: color-mix(in srgb, var(--ink) 6.5%, var(--bg));
       --line: var(--border, color-mix(in srgb, var(--ink) 10%, var(--bg)));
       --line-strong: color-mix(in srgb, var(--ink) 18%, var(--bg));
-      --cta: var(--primary, var(--accent, #2563eb));
-      --cta-fg: var(--primary-foreground, #ffffff);
-      --sel-bg: color-mix(in srgb, var(--cta) 11%, var(--bg));
-      --sel-bd: color-mix(in srgb, var(--cta) 42%, var(--line));
-      --ok: #16a34a;
-      --ok-bg: color-mix(in srgb, #16a34a 12%, var(--bg));
-      --ok-ink: #15803d;
-      --warn: #d97706;
-      --warn-bg: color-mix(in srgb, #d97706 13%, var(--bg));
-      --warn-ink: #b45309;
-      --err: #dc2626;
-      --err-bg: color-mix(in srgb, #dc2626 11%, var(--bg));
-      --err-ink: #b91c1c;
-      --code-bg: #161a20;
-      --code-ink: #e2e8f0;
-      --diff-add-bg: rgba(22, 163, 74, 0.14);
+
+      /* Accent & Semantic Palette */
+      --accent: var(--primary, var(--accent, #c25e1a));
+      --accent-fg: var(--primary-foreground, #ffffff);
+      --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--card-bg));
+      --accent-border: color-mix(in srgb, var(--accent) 36%, var(--line));
+
+      --ok: #15803d;
+      --ok-soft: rgba(22, 163, 74, 0.11);
+      --ok-border: rgba(22, 163, 74, 0.28);
+
+      --warn: #b45309;
+      --warn-soft: rgba(217, 119, 6, 0.12);
+      --warn-border: rgba(217, 119, 6, 0.30);
+
+      --err: #b91c1c;
+      --err-soft: rgba(220, 38, 38, 0.10);
+      --err-border: rgba(220, 38, 38, 0.28);
+
+      --code-bg: #17191e;
+      --code-ink: #e4e9f0;
+      --diff-add-bg: rgba(22, 163, 74, 0.13);
       --diff-add-ink: #15803d;
-      --diff-del-bg: rgba(220, 38, 38, 0.12);
+      --diff-del-bg: rgba(220, 38, 38, 0.11);
       --diff-del-ink: #b91c1c;
-      --radius: 10px;
+
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px var(--line);
+      --shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.07);
+      --radius: 12px;
+      --radius-md: 9px;
       --radius-sm: 7px;
       --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
     }
 
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: var(--background, #14171c);
-        --ink: var(--foreground, #eef2f6);
-        --ink-2: color-mix(in srgb, var(--ink) 84%, var(--bg));
-        --soft: var(--muted-foreground, color-mix(in srgb, var(--ink) 58%, var(--bg)));
-        --surface: var(--card, color-mix(in srgb, var(--ink) 4%, var(--bg)));
-        --surface-hover: color-mix(in srgb, var(--ink) 7%, var(--bg));
-        --muted: var(--muted, color-mix(in srgb, var(--ink) 7%, var(--bg)));
-        --line: var(--border, color-mix(in srgb, var(--ink) 12%, var(--bg)));
-        --line-strong: color-mix(in srgb, var(--ink) 22%, var(--bg));
-        --cta: var(--primary, var(--accent, #3b82f6));
-        --cta-fg: var(--primary-foreground, #ffffff);
-        --sel-bg: color-mix(in srgb, var(--cta) 17%, var(--bg));
-        --sel-bd: color-mix(in srgb, var(--cta) 50%, var(--line));
-        --ok: #4ade80;
-        --ok-bg: rgba(74, 222, 128, 0.14);
-        --ok-ink: #4ade80;
+        --bg: var(--background, #111419);
+        --ink: var(--foreground, #eef2f7);
+        --ink-2: color-mix(in srgb, var(--ink) 82%, var(--bg));
+        --soft: var(--muted-foreground, color-mix(in srgb, var(--ink) 56%, var(--bg)));
+        --faint: color-mix(in srgb, var(--ink) 36%, var(--bg));
+
+        --card-bg: var(--card, #181c23);
+        --well: var(--muted, #1e242e);
+        --hover: #252c38;
+        --line: var(--border, rgba(255, 255, 255, 0.09));
+        --line-strong: rgba(255, 255, 255, 0.17);
+
+        --accent: var(--primary, var(--accent, #5b9cf6));
+        --accent-fg: var(--primary-foreground, #ffffff);
+        --accent-soft: color-mix(in srgb, var(--accent) 16%, var(--card-bg));
+        --accent-border: color-mix(in srgb, var(--accent) 44%, var(--line));
+
+        --ok: #34d399;
+        --ok-soft: rgba(52, 211, 153, 0.13);
+        --ok-border: rgba(52, 211, 153, 0.30);
+
         --warn: #fbbf24;
-        --warn-bg: rgba(251, 191, 36, 0.14);
-        --warn-ink: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.13);
+        --warn-border: rgba(251, 191, 36, 0.30);
+
         --err: #f87171;
-        --err-bg: rgba(248, 113, 113, 0.14);
-        --err-ink: #f87171;
-        --code-bg: #0d1015;
-        --code-ink: #d8e4f0;
-        --diff-add-bg: rgba(74, 222, 128, 0.14);
+        --err-soft: rgba(248, 113, 113, 0.14);
+        --err-border: rgba(248, 113, 113, 0.30);
+
+        --code-bg: #0c0f14;
+        --code-ink: #dbe5f0;
+        --diff-add-bg: rgba(52, 211, 153, 0.13);
         --diff-add-ink: #4ade80;
-        --diff-del-bg: rgba(248, 113, 113, 0.15);
+        --diff-del-bg: rgba(248, 113, 113, 0.14);
         --diff-del-ink: #f87171;
+
+        --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--line);
+        --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.35);
       }
     }
 
     * { box-sizing: border-box; }
-    html, body { height: 100%; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--ink);
-      font-family: var(--sans);
-      font-size: var(--fs);
-      line-height: 1.5;
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      min-height: 100%;
+      background: var(--bg) !important;
+      color: var(--ink) !important;
+      font-family: var(--sans) !important;
+      font-size: var(--fs) !important;
+      line-height: 1.5 !important;
       -webkit-font-smoothing: antialiased;
     }
 
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--soft); }
 
-    button, select, input, textarea {
-      font: inherit;
-      color: inherit;
-    }
-    :is(button, select, input, textarea, summary):focus-visible {
-      outline: 2px solid var(--cta);
+    button, input, textarea { font: inherit; color: inherit; }
+    :is(button, input, textarea, summary):focus-visible {
+      outline: 2px solid var(--accent);
       outline-offset: 1px;
     }
 
-    /* Sticky Masthead */
+    /* ── Sticky Top Masthead ── */
     .masthead {
       position: sticky;
       top: 0;
-      z-index: 20;
+      z-index: 30;
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--line);
+    }
+    .masthead-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 9px 12px;
-      background: color-mix(in srgb, var(--bg) 88%, transparent);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--line);
+      padding: 10px 14px 8px;
     }
     .brand {
       display: flex;
       align-items: center;
       gap: 8px;
-      font-weight: 600;
-      font-size: 13px;
-      letter-spacing: -0.01em;
       min-width: 0;
     }
-    .brand svg {
-      width: 20px;
-      height: 20px;
+    .brand-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
       flex-shrink: 0;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+    }
+    .brand-title {
+      font-weight: 650;
+      font-size: 13.5px;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
     }
     .top-actions {
       display: flex;
@@ -137,41 +166,106 @@
       flex-shrink: 0;
     }
 
-    /* Quota Pill with mini meter */
+    /* Quota Capsule */
     .quota-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      border: 1px solid var(--line);
-      background: var(--surface);
-      color: var(--ink-2);
+      padding: 4px 10px 4px 8px;
       border-radius: 999px;
-      padding: 3px 9px 3px 7px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
       font-size: 11.5px;
+      font-weight: 500;
       font-variant-numeric: tabular-nums;
+      color: var(--ink-2);
       cursor: pointer;
-      transition: background 140ms var(--ease), border-color 140ms var(--ease);
+      transition: all 140ms var(--ease);
     }
-    .quota-pill:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-    .quota-meter {
-      width: 26px;
+    .quota-pill:hover { border-color: var(--line-strong); background: var(--hover); }
+    .quota-track {
+      width: 24px;
       height: 5px;
       border-radius: 999px;
-      background: var(--line);
+      background: var(--line-strong);
       overflow: hidden;
-      flex-shrink: 0;
     }
     .quota-fill {
       height: 100%;
       width: 0%;
       border-radius: 999px;
       background: var(--ok);
-      transition: width 260ms var(--ease), background 200ms var(--ease);
+      transition: width 280ms var(--ease);
     }
+    .quota-pill.warn { border-color: var(--warn-border); color: var(--warn); background: var(--warn-soft); }
     .quota-pill.warn .quota-fill { background: var(--warn); }
+    .quota-pill.err { border-color: var(--err-border); color: var(--err); background: var(--err-soft); }
     .quota-pill.err .quota-fill { background: var(--err); }
-    .quota-pill.warn { border-color: color-mix(in srgb, var(--warn) 38%, transparent); color: var(--warn-ink); }
-    .quota-pill.err { border-color: color-mix(in srgb, var(--err) 38%, transparent); color: var(--err-ink); }
+
+    /* Navigation Tabs */
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 14px 9px;
+    }
+    .nav-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      flex: 1;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--well);
+      border: 1px solid var(--line);
+      gap: 2px;
+    }
+    .nav-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 5px 8px;
+      border: none;
+      border-radius: 6.5px;
+      background: transparent;
+      color: var(--soft);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 140ms var(--ease);
+    }
+    .nav-tab:hover { color: var(--ink); }
+    .nav-tab.active {
+      background: var(--card-bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: var(--shadow-seg);
+    }
+    .nav-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      padding: 0 5px;
+      min-width: 17px;
+      height: 16px;
+      line-height: 16px;
+      border-radius: 999px;
+      background: var(--well);
+      color: var(--soft);
+    }
+    .nav-tab.active .nav-badge { background: var(--accent-soft); color: var(--accent); }
+    .nav-badge.live { background: var(--accent); color: var(--accent-fg); }
+
+    /* ── Main Canvas ── */
+    .canvas {
+      padding: 12px 14px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .view { display: none; flex-direction: column; gap: 12px; }
+    .view.active { display: flex; }
 
     /* Buttons */
     .btn, .icon-btn {
@@ -180,10 +274,10 @@
       justify-content: center;
       gap: 5px;
       border: 1px solid var(--line);
-      background: var(--surface);
+      background: var(--card-bg);
       color: var(--ink);
       border-radius: var(--radius-sm);
-      padding: 4px 9px;
+      padding: 6px 11px;
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
@@ -191,317 +285,248 @@
       transition: background 120ms var(--ease), border-color 120ms var(--ease), transform 80ms var(--ease);
     }
     .icon-btn {
-      width: 26px;
-      height: 26px;
+      width: 28px;
+      height: 28px;
       padding: 0;
+      border-radius: 8px;
     }
-    .btn:hover, .icon-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+    .btn:hover, .icon-btn:hover { background: var(--hover); border-color: var(--line-strong); }
     .btn:active, .icon-btn:active { transform: scale(0.98); }
-    .btn:disabled, .icon-btn:disabled { opacity: 0.48; cursor: not-allowed; transform: none; }
-    .btn.sm { padding: 3px 8px; font-size: 11.5px; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    .btn.sm { padding: 4px 9px; font-size: 11.5px; }
+    .btn.xs { padding: 3px 7px; font-size: 11px; }
     .btn.primary {
-      background: var(--cta);
-      color: var(--cta-fg);
-      border-color: var(--cta);
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+      font-weight: 600;
     }
     .btn.primary:hover { filter: brightness(1.07); }
-    .btn.soft-primary {
-      background: var(--sel-bg);
-      color: var(--cta);
-      border-color: var(--sel-bd);
+    .btn.soft {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-border);
     }
-    .btn.soft-primary:hover { background: color-mix(in srgb, var(--cta) 18%, var(--bg)); }
-    .btn.danger {
-      background: var(--err-bg);
-      color: var(--err-ink);
-      border-color: color-mix(in srgb, var(--err) 28%, transparent);
-    }
-    .btn.danger:hover { background: color-mix(in srgb, var(--err) 20%, var(--bg)); }
+    .btn.soft:hover { background: color-mix(in srgb, var(--accent) 20%, var(--card-bg)); }
     .btn.ok {
-      background: var(--ok-bg);
-      color: var(--ok-ink);
-      border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: var(--ok-border);
     }
-    .btn.ok:hover { background: color-mix(in srgb, var(--ok) 20%, var(--bg)); }
+    .btn.danger {
+      background: var(--err-soft);
+      color: var(--err);
+      border-color: var(--err-border);
+    }
     .btn.ghost {
       background: transparent;
       border-color: transparent;
       color: var(--soft);
     }
-    .btn.ghost:hover { background: var(--muted); color: var(--ink); }
-
-    .spin svg { animation: spin 0.8s linear infinite; }
+    .btn.ghost:hover { background: var(--well); color: var(--ink); }
+    .spin svg { animation: spin 0.75s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-
-    .main {
-      padding: 10px 12px 28px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
 
     /* Alert Banner */
     .alert {
       display: none;
       align-items: flex-start;
       gap: 8px;
-      padding: 8px 10px;
-      border-radius: var(--radius-sm);
+      padding: 9px 11px;
+      border-radius: var(--radius-md);
       font-size: 12px;
       line-height: 1.45;
     }
     .alert.show { display: flex; }
-    .alert.warn { background: var(--warn-bg); color: var(--warn-ink); border: 1px solid color-mix(in srgb, var(--warn) 26%, transparent); }
-    .alert.err { background: var(--err-bg); color: var(--err-ink); border: 1px solid color-mix(in srgb, var(--err) 26%, transparent); }
+    .alert.warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+    .alert.err { background: var(--err-soft); color: var(--err); border: 1px solid var(--err-border); }
     .alert svg { width: 15px; height: 15px; flex-shrink: 0; margin-top: 2px; }
 
-    /* Workspace Control Surface */
-    .panel {
-      border: 1px solid var(--line);
-      background: var(--surface);
+    /* Studio Card */
+    .card {
+      background: var(--card-bg);
       border-radius: var(--radius);
-      padding: 10px 11px;
-    }
-    .ws-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .select-wrap {
-      position: relative;
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      align-items: center;
-    }
-    .select-ico {
-      position: absolute;
-      left: 8px;
-      width: 14px;
-      height: 14px;
-      color: var(--soft);
-      pointer-events: none;
-    }
-    .ws-select {
-      width: 100%;
-      appearance: none;
-      padding: 5px 24px 5px 26px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--bg);
-      font-size: 12.5px;
-      font-weight: 500;
-      text-overflow: ellipsis;
-      cursor: pointer;
-    }
-    .ws-select:hover { border-color: var(--line-strong); }
-    .select-caret {
-      position: absolute;
-      right: 8px;
-      width: 12px;
-      height: 12px;
-      color: var(--soft);
-      pointer-events: none;
+      box-shadow: var(--shadow-card);
+      padding: 12px 13px;
     }
 
-    .context-strip {
+    /* Compact Active Workspace Hero Card */
+    .hero-card {
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .hero-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-top: 8px;
-      padding-top: 7px;
-      border-top: 1px dashed var(--line);
-      font-size: 11.5px;
-      color: var(--soft);
-      flex-wrap: wrap;
     }
-    .defaults-line {
+    .hero-status {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      min-width: 0;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--well);
+      color: var(--soft);
+    }
+    .hero-status.running { background: var(--warn-soft); color: var(--warn); }
+    .hero-status.ready { background: var(--ok-soft); color: var(--ok); }
+    .hero-ws {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .hero-ws-name {
+      font-size: 14px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .mono-tag {
+    .hero-ws-path {
       font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--soft);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+    .meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2.5px 8px;
+      border-radius: 6px;
+      background: var(--well);
       font-size: 11px;
+      font-weight: 500;
       color: var(--ink-2);
     }
+    .meta-chip.mono { font-family: var(--mono); }
+    .hero-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      padding-top: 2px;
+    }
 
-    /* Inline Switch for Stop Gate */
+    /* Switch */
     .switch-btn {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       border: none;
       background: transparent;
-      padding: 1px 2px;
+      padding: 2px 0;
       font-size: 11.5px;
       color: var(--soft);
       cursor: pointer;
     }
     .switch-btn:hover { color: var(--ink); }
     .switch-track {
-      width: 26px;
-      height: 15px;
+      width: 28px;
+      height: 16px;
       border-radius: 999px;
       background: var(--line-strong);
       position: relative;
       transition: background 160ms var(--ease);
     }
     .switch-thumb {
-      width: 11px;
-      height: 11px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
       background: #ffffff;
       position: absolute;
       top: 2px;
       left: 2px;
       transition: transform 160ms var(--ease);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
     }
-    .switch-btn[aria-pressed="true"] { color: var(--ok-ink); }
+    .switch-btn[aria-pressed="true"] { color: var(--ok); }
     .switch-btn[aria-pressed="true"] .switch-track { background: var(--ok); }
-    .switch-btn[aria-pressed="true"] .switch-thumb { transform: translateX(11px); }
+    .switch-btn[aria-pressed="true"] .switch-thumb { transform: translateX(12px); }
 
-    /* Quick Launch Drawer */
-    .drawer {
-      display: none;
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--line);
-    }
-    .drawer.open { display: block; animation: fadeSlide 150ms var(--ease); }
-    @keyframes fadeSlide {
-      from { opacity: 0; transform: translateY(-4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    .field-label {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--soft);
-      margin: 9px 0 5px;
-    }
-    .field-label:first-child { margin-top: 0; }
-    .chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
-    .chip {
-      border: 1px solid var(--line);
-      background: var(--bg);
-      color: var(--ink-2);
-      border-radius: 999px;
-      padding: 3px 9px;
-      font-size: 11.5px;
-      cursor: pointer;
-      transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
-    }
-    .chip:hover { border-color: var(--line-strong); background: var(--surface-hover); }
-    .chip.active {
-      background: var(--sel-bg);
-      border-color: var(--sel-bd);
-      color: var(--cta);
-      font-weight: 600;
-    }
-    .prompt-area {
-      width: 100%;
-      min-height: 54px;
-      max-height: 140px;
-      resize: vertical;
-      margin-top: 9px;
-      padding: 7px 9px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line);
-      background: var(--bg);
-      font-size: 12px;
-      line-height: 1.45;
-    }
-    .prompt-area::placeholder { color: var(--soft); }
-    .drawer-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 8px;
-    }
-
-    /* Section Header & Segmented Tabs */
-    .section-head {
+    /* Section Header */
+    .sec-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-top: 2px;
     }
-    .section-title {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
+    .sec-title {
       font-size: 12px;
       font-weight: 600;
-      color: var(--ink-2);
-    }
-    .count-badge {
-      font-size: 11px;
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
       color: var(--soft);
-      background: var(--muted);
-      padding: 1px 6px;
-      border-radius: 999px;
+      letter-spacing: 0.01em;
     }
-    .seg {
+    .seg-sm {
       display: inline-flex;
       padding: 2px;
-      border-radius: 8px;
-      background: var(--muted);
+      border-radius: 7px;
+      background: var(--well);
       border: 1px solid var(--line);
     }
-    .seg-btn {
+    .seg-sm button {
       border: none;
       background: transparent;
       color: var(--soft);
       padding: 2px 8px;
-      border-radius: 6px;
-      font-size: 11.5px;
+      border-radius: 5px;
+      font-size: 11px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 120ms var(--ease), color 120ms var(--ease);
     }
-    .seg-btn.active {
-      background: var(--bg);
+    .seg-sm button.active {
+      background: var(--card-bg);
       color: var(--ink);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      font-weight: 600;
+      box-shadow: var(--shadow-seg);
     }
 
-    /* Job Cards */
+    /* ── Job Cards ── */
     .jobs-stack {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
     }
     .job-card {
-      border: 1px solid var(--line);
-      background: var(--surface);
+      background: var(--card-bg);
       border-radius: var(--radius);
-      padding: 10px 11px;
-      transition: border-color 150ms var(--ease);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      border-left: 3px solid var(--line-strong);
     }
-    .job-card.running { border-color: var(--sel-bd); }
-    .job-card.awaiting_input { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+    .job-card.running { border-left-color: var(--warn); }
+    .job-card.awaiting_input { border-left-color: var(--warn); }
+    .job-card.completed { border-left-color: var(--ok); }
+    .job-card.failed, .job-card.stale, .job-card.cancelled { border-left-color: var(--err); }
 
-    .job-head {
+    .job-inner {
+      padding: 11px 12px;
+    }
+    .job-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-wrap: wrap;
     }
-    .job-head-left {
+    .job-top-l {
       display: flex;
       align-items: center;
       gap: 7px;
@@ -511,22 +536,20 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 2px 7px;
+      padding: 2px 8px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
-      flex-shrink: 0;
     }
-    .status-pill.running { background: var(--sel-bg); color: var(--cta); }
-    .status-pill.awaiting_input { background: var(--warn-bg); color: var(--warn-ink); }
-    .status-pill.completed { background: var(--ok-bg); color: var(--ok-ink); }
-    .status-pill.failed, .status-pill.stale, .status-pill.cancelled { background: var(--err-bg); color: var(--err-ink); }
+    .status-pill.running { background: var(--warn-soft); color: var(--warn); }
+    .status-pill.awaiting_input { background: var(--warn-soft); color: var(--warn); }
+    .status-pill.completed { background: var(--ok-soft); color: var(--ok); }
+    .status-pill.failed, .status-pill.stale, .status-pill.cancelled { background: var(--err-soft); color: var(--err); }
     .pulse {
       width: 6px;
       height: 6px;
       border-radius: 50%;
       background: currentColor;
-      box-shadow: 0 0 0 0 currentColor;
       animation: ringPulse 1.6s ease-out infinite;
     }
     @keyframes ringPulse {
@@ -542,30 +565,26 @@
     .job-id {
       font-family: var(--mono);
       font-size: 10.5px;
-      color: var(--soft);
+      color: var(--faint);
       cursor: pointer;
     }
     .job-id:hover { color: var(--ink); }
 
     .job-meta {
-      margin-top: 6px;
+      margin-top: 7px;
       display: flex;
       flex-wrap: wrap;
+      gap: 5px;
       align-items: center;
-      gap: 5px 10px;
-      font-size: 11.5px;
-      color: var(--soft);
       font-variant-numeric: tabular-nums;
     }
-    .meta-dot { opacity: 0.45; }
 
     /* Timeline */
     .timeline {
-      margin-top: 8px;
-      padding: 7px 9px;
-      border-radius: var(--radius-sm);
-      background: var(--bg);
-      border: 1px solid var(--line);
+      margin-top: 9px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--well);
       font-size: 11.5px;
       max-height: 156px;
       overflow-y: auto;
@@ -582,72 +601,77 @@
       border-radius: 50%;
       margin-top: 6px;
       flex-shrink: 0;
-      background: var(--soft);
+      background: var(--faint);
     }
-    .ev-dot.running { background: var(--cta); }
+    .ev-dot.running { background: var(--warn); }
     .ev-dot.completed { background: var(--ok); }
     .ev-dot.failed { background: var(--err); }
-    .ev-dot.steer { background: var(--cta); }
+    .ev-dot.steer { background: var(--accent); }
     .ev-tag {
       font-family: var(--mono);
-      font-size: 10.5px;
+      font-size: 10px;
       color: var(--soft);
-      min-width: 44px;
+      min-width: 40px;
       flex-shrink: 0;
       padding-top: 1px;
     }
-    .ev-text {
-      color: var(--ink-2);
-      overflow-wrap: anywhere;
-      flex: 1;
-    }
+    .ev-text { color: var(--ink-2); overflow-wrap: anywhere; flex: 1; }
 
-    /* Inline Inputs & Approval */
-    .input-row {
+    /* Live Footer Strip (inspired by codex-console-preview) */
+    .live-bar {
       display: flex;
-      gap: 6px;
-      margin-top: 8px;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 12px;
+      background: var(--warn-soft);
+      border-top: 1px solid var(--warn-border);
     }
-    .text-input {
+    .live-input {
       flex: 1;
       min-width: 0;
-      border: 1px solid var(--line);
-      background: var(--bg);
+      border: 1px solid var(--warn-border);
+      background: var(--card-bg);
       border-radius: var(--radius-sm);
-      padding: 5px 8px;
+      padding: 5px 9px;
       font-size: 12px;
     }
-    .text-input::placeholder { color: var(--soft); }
+    .live-input::placeholder { color: var(--soft); }
+
+    /* Approval Box */
     .approval-box {
-      margin-top: 8px;
-      padding: 9px 10px;
-      border-radius: var(--radius-sm);
-      background: var(--warn-bg);
-      border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
-      color: var(--warn-ink);
+      margin-top: 9px;
+      padding: 10px 11px;
+      border-radius: var(--radius-md);
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
       font-size: 12px;
+    }
+    .approval-title {
+      font-weight: 600;
+      color: var(--warn);
+      margin-bottom: 5px;
     }
     .approval-cmd {
-      margin-top: 4px;
       font-family: var(--mono);
       font-size: 11.5px;
-      padding: 4px 7px;
-      border-radius: 5px;
-      background: color-mix(in srgb, var(--bg) 70%, transparent);
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--card-bg);
+      border: 1px solid var(--line);
       color: var(--ink);
       overflow-wrap: anywhere;
     }
 
     /* Findings */
     .verdict-box {
-      margin-top: 8px;
-      padding: 7px 9px;
-      border-radius: var(--radius-sm);
-      background: var(--muted);
+      margin-top: 9px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--well);
       font-size: 12px;
       color: var(--ink-2);
     }
-    .findings-head {
+    .findings-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -659,12 +683,12 @@
       margin-top: 5px;
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 6px;
     }
     .finding {
       border: 1px solid var(--line);
       border-radius: var(--radius-sm);
-      padding: 6px 8px;
+      padding: 7px 9px;
       background: var(--bg);
       font-size: 12px;
     }
@@ -673,190 +697,370 @@
       align-items: flex-start;
       gap: 7px;
     }
-    .finding-top input[type="checkbox"] {
-      margin-top: 3px;
-      accent-color: var(--cta);
-      cursor: pointer;
-    }
+    .finding-top input { margin-top: 3px; accent-color: var(--accent); cursor: pointer; }
     .finding-main { flex: 1; min-width: 0; }
-    .finding-title-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
+    .finding-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .sev {
       font-size: 10px;
       font-weight: 700;
-      padding: 1px 5px;
+      padding: 1px 6px;
       border-radius: 4px;
       text-transform: uppercase;
-      letter-spacing: 0.02em;
     }
-    .sev.critical, .sev.high { background: var(--err-bg); color: var(--err-ink); }
-    .sev.medium { background: var(--warn-bg); color: var(--warn-ink); }
-    .sev.low { background: var(--muted); color: var(--soft); }
+    .sev.critical, .sev.high { background: var(--err-soft); color: var(--err); }
+    .sev.medium { background: var(--warn-soft); color: var(--warn); }
+    .sev.low { background: var(--well); color: var(--soft); }
     .file-pill {
       font-family: var(--mono);
       font-size: 10.5px;
-      padding: 1px 5px;
+      padding: 1px 6px;
       border-radius: 4px;
-      background: var(--muted);
+      background: var(--well);
       color: var(--ink-2);
       cursor: pointer;
     }
-    .file-pill:hover { background: var(--sel-bg); color: var(--cta); }
-    .finding-body {
-      margin-top: 4px;
-      font-size: 11.5px;
-      color: var(--soft);
-      line-height: 1.45;
-    }
+    .file-pill:hover { background: var(--accent-soft); color: var(--accent); }
+    .finding-body { margin-top: 4px; font-size: 11.5px; color: var(--soft); line-height: 1.45; }
 
     .summary-box {
-      margin-top: 8px;
-      padding: 8px 9px;
-      border-radius: var(--radius-sm);
-      background: var(--bg);
-      border: 1px solid var(--line);
+      margin-top: 9px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--well);
       font-size: 12px;
       color: var(--ink-2);
       white-space: pre-wrap;
       overflow-wrap: anywhere;
-      max-height: 140px;
+      max-height: 144px;
       overflow-y: auto;
     }
     .error-box {
-      margin-top: 8px;
-      padding: 7px 9px;
-      border-radius: var(--radius-sm);
-      background: var(--err-bg);
-      color: var(--err-ink);
+      margin-top: 9px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      background: var(--err-soft);
+      border: 1px solid var(--err-border);
+      color: var(--err);
       font-size: 12px;
       overflow-wrap: anywhere;
     }
 
-    .card-actions {
+    .action-grid {
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      margin-top: 8px;
+      margin-top: 9px;
     }
 
-    /* Foldouts (Logs & Diff) */
-    details.fold {
-      margin-top: 8px;
+    /* ── Launch Studio View (inspired by codex-picker-preview) ── */
+    .studio-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       font-size: 11.5px;
+      font-weight: 600;
+      color: var(--soft);
+      margin-bottom: 7px;
     }
+    .studio-label .picked {
+      color: var(--accent);
+      font-weight: 600;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    /* Project List Tree */
+    .project-list {
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: var(--bg);
+      max-height: 164px;
+      overflow-y: auto;
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .proj-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      text-align: left;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 6px;
+      padding: 6px 8px;
+      cursor: pointer;
+      transition: all 120ms var(--ease);
+    }
+    .proj-item:hover { background: var(--hover); }
+    .proj-item.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+    .proj-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .proj-name {
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .proj-item.active .proj-name { color: var(--accent); font-weight: 600; }
+    .proj-src {
+      font-size: 10.5px;
+      color: var(--soft);
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--well);
+      flex-shrink: 0;
+    }
+
+    /* Model Generation Columns */
+    .model-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+      gap: 7px;
+    }
+    .model-col {
+      background: var(--well);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .model-col-head {
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--soft);
+      text-align: center;
+      padding: 1px 0 2px;
+    }
+    .choice-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      width: 100%;
+      padding: 6px 7px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 120ms var(--ease);
+    }
+    .choice-btn:hover { border-color: var(--line-strong); background: var(--hover); }
+    .choice-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .def-tag {
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--well);
+      color: var(--soft);
+    }
+    .choice-btn.active .def-tag {
+      background: color-mix(in srgb, var(--accent) 18%, transparent);
+      color: var(--accent);
+    }
+
+    /* Effort (2-col) + Tier (1-col) Grid */
+    .tuning-grid {
+      display: grid;
+      grid-template-columns: 1.75fr 1fr;
+      gap: 10px;
+      align-items: start;
+    }
+    .effort-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 5px;
+    }
+    .tier-col {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .prompt-box {
+      width: 100%;
+      min-height: 68px;
+      max-height: 150px;
+      resize: vertical;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line);
+      background: var(--bg);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .prompt-box::placeholder { color: var(--soft); }
+    .launch-cta-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 9px;
+    }
+    .launch-cta-full {
+      width: 100%;
+      padding: 8px 12px;
+      margin-top: 7px;
+      font-size: 12.5px;
+      border-radius: var(--radius-md);
+    }
+
+    /* Foldout Logs & Diff */
+    details.fold { margin-top: 9px; font-size: 11.5px; }
     details.fold > summary {
       display: inline-flex;
       align-items: center;
       gap: 5px;
       cursor: pointer;
       color: var(--soft);
-      user-select: none;
       list-style: none;
+      user-select: none;
     }
     details.fold > summary::-webkit-details-marker { display: none; }
     details.fold > summary:hover { color: var(--ink); }
-    details.fold > summary .chev {
-      width: 12px;
-      height: 12px;
-      transition: transform 140ms var(--ease);
-    }
+    details.fold > summary .chev { width: 12px; height: 12px; transition: transform 140ms var(--ease); }
     details.fold[open] > summary .chev { transform: rotate(90deg); }
 
     pre.raw-log, pre.diff-patch {
       margin: 6px 0 0;
-      padding: 8px 9px;
+      padding: 9px 10px;
       border-radius: var(--radius-sm);
       background: var(--code-bg);
       color: var(--code-ink);
       font-family: var(--mono);
       font-size: 11px;
-      line-height: 1.45;
+      line-height: 1.48;
       overflow: auto;
-      max-height: 240px;
+      max-height: 280px;
       white-space: pre;
     }
 
-    /* Diff Panel */
-    .diff-head {
+    /* Diff KPI Strip & Files */
+    .diff-kpi {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      padding: 10px 12px;
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
     }
-    .diff-stats {
+    .diff-nums {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 12px;
+      font-weight: 600;
     }
-    .stat-add { color: var(--ok-ink); }
-    .stat-del { color: var(--err-ink); }
+    .stat-add { color: var(--ok); }
+    .stat-del { color: var(--err); }
     .diff-file {
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      margin-top: 6px;
+      background: var(--card-bg);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
       overflow: hidden;
-      background: var(--bg);
     }
     .diff-file > summary {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 5px 8px;
+      padding: 8px 10px;
       cursor: pointer;
-      background: var(--muted);
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 11.5px;
       list-style: none;
     }
     .diff-file > summary::-webkit-details-marker { display: none; }
-    .diff-file > summary:hover { background: var(--surface-hover); }
+    .diff-file > summary:hover { background: var(--hover); }
     .diff-badge {
-      display: inline-block;
-      min-width: 15px;
-      text-align: center;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 17px;
+      height: 17px;
+      border-radius: 4px;
+      font-size: 10.5px;
       font-weight: 700;
-      margin-right: 4px;
+      margin-right: 6px;
+      flex-shrink: 0;
     }
-    .diff-badge.A, .diff-badge.Q { color: var(--ok-ink); }
-    .diff-badge.D { color: var(--err-ink); }
-    .diff-badge.M, .diff-badge.R { color: var(--cta); }
-    .diff-line-add { display: block; background: var(--diff-add-bg); color: var(--diff-add-ink); padding: 0 4px; margin: 0 -4px; }
-    .diff-line-del { display: block; background: var(--diff-del-bg); color: var(--diff-del-ink); padding: 0 4px; margin: 0 -4px; }
+    .diff-badge.A, .diff-badge.Q { background: var(--ok-soft); color: var(--ok); }
+    .diff-badge.D { background: var(--err-soft); color: var(--err); }
+    .diff-badge.M, .diff-badge.R { background: var(--accent-soft); color: var(--accent); }
+    .diff-line-add { display: block; background: var(--diff-add-bg); color: var(--diff-add-ink); padding: 0 5px; margin: 0 -5px; }
+    .diff-line-del { display: block; background: var(--diff-del-bg); color: var(--diff-del-ink); padding: 0 5px; margin: 0 -5px; }
     .diff-line-hunk { display: block; color: #60a5fa; }
 
     /* Empty State */
-    .empty-card {
-      border: 1px dashed var(--line-strong);
+    .empty-state {
+      background: var(--card-bg);
       border-radius: var(--radius);
-      padding: 18px 14px;
+      box-shadow: var(--shadow-card);
+      padding: 26px 16px;
       text-align: center;
+    }
+    .empty-ico {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--well);
       color: var(--soft);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 10px;
+    }
+    .empty-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .empty-desc {
+      margin-top: 4px;
       font-size: 12px;
+      color: var(--soft);
     }
     .empty-actions {
       display: flex;
       justify-content: center;
       gap: 8px;
-      margin-top: 10px;
-      flex-wrap: wrap;
+      margin-top: 14px;
     }
 
     /* Toast */
     .toast {
       position: fixed;
-      bottom: 14px;
+      bottom: 16px;
       left: 50%;
-      transform: translate(-50%, 6px);
+      transform: translate(-50%, 8px);
       background: var(--ink);
       color: var(--bg);
-      padding: 6px 13px;
+      padding: 7px 14px;
       border-radius: 999px;
       font-size: 12px;
       font-weight: 500;
@@ -864,113 +1068,158 @@
       pointer-events: none;
       transition: opacity 160ms var(--ease), transform 160ms var(--ease);
       z-index: 99;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
     }
-    .toast.show { opacity: 0.95; transform: translate(-50%, 0); }
+    .toast.show { opacity: 0.96; transform: translate(-50%, 0); }
   </style>
 </head>
 <body>
   <header class="masthead">
-    <div class="brand">
-      <svg viewBox="0 0 128 128" aria-hidden="true">
-        <rect x="14" y="14" width="100" height="100" rx="24" fill="#101828" stroke="#38BDF8" stroke-width="5"/>
-        <path d="M48 44L30 64L48 84" fill="none" stroke="#38BDF8" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M80 44L98 64L80 84" fill="none" stroke="#34D399" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M70 38L58 90" fill="none" stroke="#F8FAFC" stroke-width="6.5" stroke-linecap="round"/>
-      </svg>
-      <span>Codex 控制台</span>
-    </div>
-    <div class="top-actions">
-      <button class="quota-pill" id="quotaPill" type="button" title="点击刷新 Codex 实时剩余额度">
-        <span class="quota-meter"><span class="quota-fill" id="quotaFill"></span></span>
-        <span id="quotaText">额度 --</span>
-      </button>
-      <button class="icon-btn" id="refreshBtn" type="button" title="刷新状态">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/>
+    <div class="masthead-top">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 128 128" aria-hidden="true">
+          <rect x="10" y="10" width="108" height="108" rx="26" fill="#101828" stroke="#38BDF8" stroke-width="5"/>
+          <path d="M48 44L30 64L48 84" fill="none" stroke="#38BDF8" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M80 44L98 64L80 84" fill="none" stroke="#34D399" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M70 38L58 90" fill="none" stroke="#F8FAFC" stroke-width="6.5" stroke-linecap="round"/>
         </svg>
-      </button>
+        <span class="brand-title">Codex 控制台</span>
+      </div>
+      <div class="top-actions">
+        <button class="quota-pill" id="quotaPill" type="button" title="点击刷新 Codex 实时剩余额度">
+          <span class="quota-track"><span class="quota-fill" id="quotaFill"></span></span>
+          <span id="quotaText">额度 --</span>
+        </button>
+        <button class="icon-btn" id="refreshBtn" type="button" title="刷新全部状态">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="nav-bar">
+      <div class="nav-tabs" role="tablist">
+        <button class="nav-tab active" id="navJobs" type="button" role="tab">
+          <span>任务</span>
+          <span class="nav-badge" id="navJobsBadge">0</span>
+        </button>
+        <button class="nav-tab" id="navLaunch" type="button" role="tab">
+          <span>发起</span>
+        </button>
+        <button class="nav-tab" id="navDiff" type="button" role="tab">
+          <span>Diff</span>
+          <span class="nav-badge" id="navDiffBadge">0</span>
+        </button>
+      </div>
     </div>
   </header>
 
-  <main class="main">
+  <main class="canvas">
     <div class="alert" id="alertBar"></div>
 
-    <section class="panel">
-      <div class="ws-row">
-        <div class="select-wrap">
-          <svg class="select-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/>
-          </svg>
-          <select class="ws-select" id="wsSelect" aria-label="选择工作区"></select>
-          <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4.5 6.5 8 10l3.5-3.5"/>
-          </svg>
-        </div>
-        <button class="btn soft-primary" id="drawerToggleBtn" type="button">快捷发起</button>
-      </div>
-
-      <div class="context-strip">
-        <span class="defaults-line" id="defaultsSummary">默认: 读取中…</span>
-        <div style="display:flex;align-items:center;gap:10px;">
-          <span id="wsActiveSummary"></span>
+    <!-- VIEW 1: JOBS & MONITOR -->
+    <div class="view active" id="viewJobs">
+      <section class="hero-card">
+        <div class="hero-top">
+          <span class="hero-status ready" id="heroStatus">
+            <span id="heroStatusText">就绪</span>
+          </span>
           <button class="switch-btn" id="stopGateSwitch" type="button" aria-pressed="false" title="开启后结束前由 Codex 自动审查未提交改动">
             <span>Stop 门禁</span>
             <span class="switch-track"><span class="switch-thumb"></span></span>
           </button>
         </div>
-      </div>
 
-      <div class="drawer" id="quickDrawer">
-        <div class="field-label">模型（默认继承 config.toml）</div>
-        <div class="chips" id="modelChips"></div>
+        <div class="hero-ws">
+          <div style="min-width:0;flex:1;">
+            <div class="hero-ws-name" id="heroWsName">未选择工作区</div>
+            <div class="hero-ws-path" id="heroWsPath"></div>
+          </div>
+          <button class="btn xs ghost" id="heroSwitchProjBtn" type="button">切换项目</button>
+        </div>
 
-        <div class="field-label">推理深度</div>
-        <div class="chips" id="effortChips"></div>
+        <div class="pill-row" id="heroDefaultsRow"></div>
 
-        <div class="field-label">响应速度</div>
-        <div class="chips" id="tierChips"></div>
+        <div class="hero-actions">
+          <button class="btn sm soft" id="heroQuickReviewBtn" type="button">发起代码审查</button>
+          <button class="btn sm" id="heroGoLaunchBtn" type="button">配置并派发</button>
+        </div>
+      </section>
 
-        <textarea class="prompt-area" id="rescuePromptInput" placeholder="输入任务说明或审查重点（Cmd/Ctrl + Enter 快捷发送 Rescue）…"></textarea>
-
-        <div class="drawer-actions">
-          <button class="btn primary" id="launchReviewBtn" type="button">代码审查</button>
-          <button class="btn" id="launchAdvBtn" type="button">对抗审查</button>
-          <button class="btn" id="launchRescueBtn" type="button">委派 Rescue</button>
+      <div class="sec-head">
+        <span class="sec-title" id="jobsSecTitle">任务动态</span>
+        <div class="seg-sm">
+          <button class="active" id="tabCurrent" type="button">当前会话</button>
+          <button id="tabAll" type="button">本仓库全部</button>
         </div>
       </div>
-    </section>
 
-    <div class="section-head">
-      <div class="section-title">
-        <span>任务动态</span>
-        <span class="count-badge" id="jobsCount">0</span>
-      </div>
-      <div class="seg" role="tablist">
-        <button class="seg-btn active" id="tabCurrent" type="button" role="tab">当前会话</button>
-        <button class="seg-btn" id="tabAll" type="button" role="tab">本仓库全部</button>
-      </div>
+      <section class="jobs-stack" id="jobsList"></section>
     </div>
 
-    <section class="jobs-stack" id="jobsList"></section>
-
-    <section class="panel">
-      <div class="diff-head">
-        <div class="section-title">
-          <span id="diffTitle">工作区 Diff</span>
-          <span class="diff-stats" id="diffStats"></span>
+    <!-- VIEW 2: LAUNCH STUDIO -->
+    <div class="view" id="viewLaunch">
+      <section class="card">
+        <div class="studio-label">
+          <span>目标项目</span>
+          <span class="picked" id="pickedProjLabel">--</span>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;">
+        <div class="project-list" id="projectList"></div>
+      </section>
+
+      <section class="card">
+        <div class="studio-label">
+          <span>选择模型</span>
+          <span class="picked" id="pickedModelLabel">继承默认</span>
+        </div>
+        <div class="model-groups" id="modelGroups"></div>
+
+        <div style="margin-top:12px;" class="tuning-grid">
+          <div>
+            <div class="studio-label"><span>思考深度</span></div>
+            <div class="effort-grid" id="effortGrid"></div>
+          </div>
+          <div>
+            <div class="studio-label"><span>响应速度</span></div>
+            <div class="tier-col" id="tierCol"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="studio-label">
+          <span>任务指令或审查重点</span>
+          <span style="font-size:10.5px;color:var(--faint);">⌘/Ctrl + Enter 发送</span>
+        </div>
+        <textarea class="prompt-box" id="rescuePromptInput" placeholder="例如：定位登录超时测试失败根因并修复，或输入对抗审查重点…"></textarea>
+        <div class="launch-cta-row">
+          <button class="btn" id="launchReviewBtn" type="button">标准 Review</button>
+          <button class="btn" id="launchAdvBtn" type="button">对抗审查</button>
+        </div>
+        <button class="btn primary launch-cta-full" id="launchRescueBtn" type="button">委派给 Codex 执行（Rescue）</button>
+      </section>
+    </div>
+
+    <!-- VIEW 3: DIFF VIEWER -->
+    <div class="view" id="viewDiff">
+      <div class="diff-kpi">
+        <div style="min-width:0;">
+          <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="diffTitle">工作区 Diff</div>
+          <div class="diff-nums" id="diffStats" style="margin-top:2px;"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
           <button class="btn sm" id="diffResetBtn" type="button" style="display:none;">回主工作区</button>
           <button class="icon-btn" id="diffRefreshBtn" type="button" title="刷新 Git Diff">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/>
             </svg>
           </button>
         </div>
       </div>
-      <div id="diffArea" style="margin-top:6px;"></div>
-    </section>
+
+      <div id="diffArea" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
   </main>
 
   <div class="toast" id="toast"></div>
@@ -983,11 +1232,11 @@
           : fetch(url, init);
 
       const state = {
+        activeView: "jobs", // jobs | launch | diff
         hostWorkspace: "",
         selectedWorkspace: "",
         conversationId: (window.sidecar && window.sidecar.conversationId) || "",
         scope: "current",
-        drawerOpen: false,
         selectedModel: "",
         selectedEffort: "",
         selectedTier: "",
@@ -1008,7 +1257,23 @@
       const $ = (id) => document.getElementById(id);
 
       const ICON_CHEV = '<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
-      const ICON_ALERT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14.2 13H1.8L8 2.2Z"/><path d="M8 6.3v3.2"/><circle cx="8" cy="11.3" r="0.6" fill="currentColor" stroke="none"/></svg>';
+      const ICON_ALERT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14.2 13H1.8L8 2.2Z"/><path d="M8 6.3v3.2"/><circle cx="8" cy="11.3" r="0.65" fill="currentColor" stroke="none"/></svg>';
+      const ICON_FOLDER = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.7;"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg>';
+
+      const EFFORT_LABELS = {
+        ultra: "极限 · Ultra",
+        max: "极高 · Max",
+        xhigh: "超高 · XHigh",
+        high: "高 · High",
+        medium: "中 · Medium",
+        low: "低 · Low"
+      };
+      const EFFORT_ORDER = ["ultra", "max", "xhigh", "high", "medium", "low"];
+      const TIER_ITEMS = [
+        { id: "priority", label: "极速模式" },
+        { id: "default", label: "标准速度" },
+        { id: "flex", label: "省流 Flex" }
+      ];
 
       function esc(str) {
         return String(str ?? "")
@@ -1044,6 +1309,21 @@
         }
         await copyText(message, "指令（请粘贴发送）");
         return false;
+      }
+
+      function switchView(viewName) {
+        state.activeView = viewName;
+        const map = { jobs: ["navJobs", "viewJobs"], launch: ["navLaunch", "viewLaunch"], diff: ["navDiff", "viewDiff"] };
+        for (const [k, [navId, viewId]] of Object.entries(map)) {
+          $(navId).classList.toggle("active", k === viewName);
+          $(viewId).classList.toggle("active", k === viewName);
+        }
+        if (viewName === "launch" && state.models.length === 0) {
+          loadOptions(false);
+        }
+        if (viewName === "diff") {
+          loadDiff();
+        }
       }
 
       function formatDuration(ms) {
@@ -1093,7 +1373,7 @@
         if (reset) hints.push(reset + " 后重置");
         if (quota.resetCreditsAvailable > 0) hints.push("免费重置次数: " + quota.resetCreditsAvailable);
         if (quota.credits && quota.credits.balance) hints.push("余额: " + quota.credits.balance);
-        hints.push("点击强制刷新");
+        hints.push("点击刷新");
         pill.title = hints.join(" · ");
       }
 
@@ -1113,13 +1393,13 @@
         } else if (data.quota && (data.quota.spendControlReached || (data.quota.primary && data.quota.primary.remainingPercent === 0))) {
           const reset = formatResetCountdown(data.quota.primary?.resetsAt);
           const creditNote = data.quota.resetCreditsAvailable > 0
-            ? "（账号有 " + data.quota.resetCreditsAvailable + " 次可用免费重置）"
+            ? "（可用免费重置: " + data.quota.resetCreditsAvailable + " 次）"
             : "";
           kind = "warn";
           msg = "Codex 配额已达上限" + (reset ? "，" + reset + " 后重置" : "") + creditNote;
         } else if (data.otherConversationWriteConflict) {
           kind = "warn";
-          msg = "其他会话正在同一工作区执行写入任务，建议并行开发时开启 worktree 隔离。";
+          msg = "检测到其他会话正在同一工作区执行写入任务，建议开启 worktree 隔离避免覆盖。";
         }
         if (kind) {
           bar.className = "alert " + kind + " show";
@@ -1127,86 +1407,173 @@
         }
       }
 
-      function renderWorkspaceBar(data) {
-        const select = $("wsSelect");
-        const projects = Array.isArray(data.projects) ? data.projects : [];
-        const currentVal = state.selectedWorkspace || data.workspaceRoot || "";
-        const existingValues = Array.from(select.options).map((o) => o.value).join("|");
-        const nextValues = projects.map((p) => p.path).join("|");
-        if (existingValues !== nextValues) {
-          select.innerHTML = projects.length
-            ? projects.map((p) => `<option value="${esc(p.path)}">${esc(p.name)}</option>`).join("")
-            : `<option value="">未发现工作区</option>`;
-        }
-        if (currentVal && select.value !== currentVal) {
-          select.value = currentVal;
+      function renderHero(data) {
+        const activeCount = data.sameWorkspaceActiveCount || 0;
+        const heroStatus = $("heroStatus");
+        if (activeCount > 0) {
+          heroStatus.className = "hero-status running";
+          heroStatus.innerHTML = `<span class="pulse"></span><span>Codex 运行中 · ${activeCount}</span>`;
+        } else {
+          heroStatus.className = "hero-status ready";
+          heroStatus.innerHTML = `<span>已就绪</span>`;
         }
 
+        const badge = $("navJobsBadge");
+        badge.textContent = String(activeCount > 0 ? activeCount : (data.jobs || []).length);
+        badge.classList.toggle("live", activeCount > 0);
+
+        $("heroWsName").textContent = data.workspaceName || "未发现工作区";
+        $("heroWsPath").textContent = data.workspaceRoot || "";
+
         const defs = data.defaults || {};
-        const modelText = defs.model || "config.toml";
-        const effortText = defs.effort || "默认深度";
-        const tierText = defs.serviceTier && defs.serviceTier !== "default" ? " · " + defs.serviceTier : "";
-        $("defaultsSummary").innerHTML = `默认 <span class="mono-tag">${esc(modelText)}</span> · ${esc(effortText)}${esc(tierText)}`;
-        $("wsActiveSummary").textContent = data.sameWorkspaceActiveCount > 0 ? `运行中 ${data.sameWorkspaceActiveCount}` : "";
+        const chips = [];
+        if (defs.model) chips.push(`<span class="meta-chip mono">${esc(defs.model)}</span>`);
+        if (defs.effort) chips.push(`<span class="meta-chip">${esc(EFFORT_LABELS[defs.effort] || defs.effort)}</span>`);
+        if (defs.serviceTier) {
+          const tLabel = TIER_ITEMS.find((t) => t.id === defs.serviceTier)?.label || defs.serviceTier;
+          chips.push(`<span class="meta-chip">${esc(tLabel)}</span>`);
+        }
+        if (chips.length === 0) {
+          chips.push('<span class="meta-chip">继承 config.toml</span>');
+        }
+        $("heroDefaultsRow").innerHTML = chips.join("");
 
         const gateOn = Boolean(data.config && data.config.stopReviewGate);
         $("stopGateSwitch").setAttribute("aria-pressed", gateOn ? "true" : "false");
       }
 
-      function renderDrawerChips() {
-        const models = state.models || [];
-        const mArea = $("modelChips");
-        mArea.innerHTML = [
-          `<button type="button" class="chip ${!state.selectedModel ? "active" : ""}" data-model="">默认</button>`
-        ].concat(
-          models.map((m) =>
-            `<button type="button" class="chip ${state.selectedModel === m.id ? "active" : ""}" data-model="${esc(m.id)}">${esc(m.displayName || m.id)}</button>`
-          )
-        ).join("");
-        mArea.querySelectorAll("[data-model]").forEach((btn) => {
-          btn.onclick = () => {
-            state.selectedModel = btn.getAttribute("data-model") || "";
-            renderDrawerChips();
-          };
-        });
+      /* ── Launch Studio Rendering ── */
+      function groupModelsByGen(models) {
+        const groups = new Map();
+        for (const m of models) {
+          const id = m.id || "";
+          const match = id.match(/^gpt-([0-9]+(?:\.[0-9]+)?)-(.+)$/i);
+          let gen = "其他";
+          let shortName = m.displayName || id;
+          if (match) {
+            gen = "GPT-" + match[1];
+            shortName = match[2].replace(/-/g, " ");
+            shortName = shortName.charAt(0).toUpperCase() + shortName.slice(1);
+          }
+          if (!groups.has(gen)) groups.set(gen, []);
+          groups.get(gen).push({ ...m, shortName });
+        }
+        return [...groups.entries()];
+      }
 
-        const selectedObj = models.find((m) => m.id === state.selectedModel) || models[0];
-        const efforts =
-          selectedObj && Array.isArray(selectedObj.supportedReasoningEfforts) && selectedObj.supportedReasoningEfforts.length
-            ? selectedObj.supportedReasoningEfforts
-            : ["low", "medium", "high", "xhigh", "max", "ultra"];
-        if (state.selectedEffort && !efforts.includes(state.selectedEffort)) {
+      function renderLaunchStudio() {
+        const data = state.lastStatus || {};
+        const defs = data.defaults || {};
+        const projects = Array.isArray(data.projects) ? data.projects : [];
+        const currentWs = state.selectedWorkspace || data.workspaceRoot || "";
+        const pickedProj = projects.find((p) => p.path === currentWs);
+        $("pickedProjLabel").textContent = pickedProj ? pickedProj.name : (data.workspaceName || "--");
+
+        const projList = $("projectList");
+        if (projects.length === 0) {
+          projList.innerHTML = '<div style="padding:10px;text-align:center;font-size:12px;color:var(--soft);">未发现已知项目</div>';
+        } else {
+          const srcLabel = { workspace: "当前", "codex-bridge": "历史", "codex-config": "CLI" };
+          projList.innerHTML = projects
+            .map((p) => `<button type="button" class="proj-item ${p.path === currentWs ? "active" : ""}" data-pick-proj="${esc(p.path)}" title="${esc(p.path)}">
+              <span class="proj-left">${ICON_FOLDER}<span class="proj-name">${esc(p.name)}</span></span>
+              <span class="proj-src">${esc(srcLabel[p.source] || p.source)}</span>
+            </button>`)
+            .join("");
+          projList.querySelectorAll("[data-pick-proj]").forEach((btn) => {
+            btn.onclick = () => {
+              state.selectedWorkspace = btn.getAttribute("data-pick-proj") || "";
+              state.diffJobId = "";
+              state.diffLoadedForWs = "";
+              state.expandedDiffFiles.clear();
+              renderLaunchStudio();
+              pollNow(true);
+            };
+          });
+        }
+
+        // Model generation columns
+        const models = state.models || [];
+        const effModel = state.selectedModel || defs.model || "";
+        $("pickedModelLabel").textContent = state.selectedModel ? state.selectedModel : ("默认 · " + (defs.model || "config.toml"));
+        const groupsEl = $("modelGroups");
+        if (models.length === 0) {
+          groupsEl.innerHTML = '<div style="font-size:12px;color:var(--soft);padding:6px 0;">正在读取本地可用模型…</div>';
+        } else {
+          const grouped = groupModelsByGen(models);
+          groupsEl.innerHTML = grouped
+            .map(([gen, items]) => `<div class="model-col">
+              <div class="model-col-head">${esc(gen)}</div>
+              ${items
+                .map((m) => {
+                  const isDef = defs.model && m.id === defs.model;
+                  const isSel = state.selectedModel ? state.selectedModel === m.id : isDef;
+                  return `<button type="button" class="choice-btn ${isSel ? "active" : ""}" data-pick-model="${esc(m.id)}" title="${esc(m.id)}">
+                    <span>${esc(m.shortName)}</span>${isDef ? '<span class="def-tag">默认</span>' : ""}
+                  </button>`;
+                })
+                .join("")}
+            </div>`)
+            .join("");
+          groupsEl.querySelectorAll("[data-pick-model]").forEach((btn) => {
+            btn.onclick = () => {
+              const id = btn.getAttribute("data-pick-model") || "";
+              state.selectedModel = (id === defs.model) ? "" : id;
+              renderLaunchStudio();
+            };
+          });
+        }
+
+        // Effort grid
+        const activeModelObj = models.find((m) => m.id === effModel) || models[0];
+        const rawEfforts =
+          activeModelObj && Array.isArray(activeModelObj.supportedReasoningEfforts) && activeModelObj.supportedReasoningEfforts.length
+            ? activeModelObj.supportedReasoningEfforts
+            : EFFORT_ORDER;
+        const sortedEfforts = [...rawEfforts].sort((a, b) => {
+          const ia = EFFORT_ORDER.indexOf(a);
+          const ib = EFFORT_ORDER.indexOf(b);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
+        if (state.selectedEffort && !sortedEfforts.includes(state.selectedEffort)) {
           state.selectedEffort = "";
         }
-        const eArea = $("effortChips");
-        eArea.innerHTML = [
-          `<button type="button" class="chip ${!state.selectedEffort ? "active" : ""}" data-effort="">默认</button>`
-        ].concat(
-          efforts.map((e) =>
-            `<button type="button" class="chip ${state.selectedEffort === e ? "active" : ""}" data-effort="${esc(e)}">${esc(e)}</button>`
-          )
-        ).join("");
-        eArea.querySelectorAll("[data-effort]").forEach((btn) => {
+        const defEffort = defs.effort || activeModelObj?.defaultReasoningEffort || "";
+        const effortGrid = $("effortGrid");
+        effortGrid.innerHTML = sortedEfforts
+          .map((e) => {
+            const isDef = defEffort && e === defEffort;
+            const isSel = state.selectedEffort ? state.selectedEffort === e : isDef;
+            return `<button type="button" class="choice-btn ${isSel ? "active" : ""}" data-pick-effort="${esc(e)}">
+              <span>${esc(EFFORT_LABELS[e] || e)}</span>${isDef ? '<span class="def-tag">默认</span>' : ""}
+            </button>`;
+          })
+          .join("");
+        effortGrid.querySelectorAll("[data-pick-effort]").forEach((btn) => {
           btn.onclick = () => {
-            state.selectedEffort = btn.getAttribute("data-effort") || "";
-            renderDrawerChips();
+            const e = btn.getAttribute("data-pick-effort") || "";
+            state.selectedEffort = (e === defEffort) ? "" : e;
+            renderLaunchStudio();
           };
         });
 
-        const tiers = [
-          { id: "", label: "默认" },
-          { id: "default", label: "standard" },
-          { id: "priority", label: "priority" },
-          { id: "flex", label: "flex" }
-        ];
-        const tArea = $("tierChips");
-        tArea.innerHTML = tiers
-          .map((t) => `<button type="button" class="chip ${state.selectedTier === t.id ? "active" : ""}" data-tier="${esc(t.id)}">${esc(t.label)}</button>`)
+        // Tier column
+        const defTier = defs.serviceTier || "default";
+        const tierCol = $("tierCol");
+        tierCol.innerHTML = TIER_ITEMS
+          .map((t) => {
+            const isDef = t.id === defTier;
+            const isSel = state.selectedTier ? state.selectedTier === t.id : isDef;
+            return `<button type="button" class="choice-btn ${isSel ? "active" : ""}" data-pick-tier="${esc(t.id)}">
+              <span>${esc(t.label)}</span>${isDef ? '<span class="def-tag">默认</span>' : ""}
+            </button>`;
+          })
           .join("");
-        tArea.querySelectorAll("[data-tier]").forEach((btn) => {
+        tierCol.querySelectorAll("[data-pick-tier]").forEach((btn) => {
           btn.onclick = () => {
-            state.selectedTier = btn.getAttribute("data-tier") || "";
-            renderDrawerChips();
+            const t = btn.getAttribute("data-pick-tier") || "";
+            state.selectedTier = (t === defTier) ? "" : t;
+            renderLaunchStudio();
           };
         });
       }
@@ -1224,6 +1591,7 @@
         return parts.join(" ");
       }
 
+      /* ── Jobs View Rendering ── */
       function formatEventType(t) {
         return {
           command: "cmd",
@@ -1252,16 +1620,15 @@
           ? (job.mode === "adversarial" ? "对抗审查" : "代码审查")
           : (job.mode === "read-only" ? "只读分析" : "编码任务");
 
-        const metaItems = [];
-        if (job.model) metaItems.push(job.model + (job.effort ? " · " + job.effort : ""));
-        else if (job.effort) metaItems.push(job.effort);
-        if (job.serviceTier) metaItems.push(job.serviceTier);
+        const chips = [];
+        if (job.model) chips.push(`<span class="meta-chip mono">${esc(job.model)}</span>`);
+        if (job.effort) chips.push(`<span class="meta-chip">${esc(job.effort)}</span>`);
         const startAttr = isLive && job.startedAt ? ` data-live-start="${esc(job.startedAt)}"` : "";
-        metaItems.push(`<span${startAttr}>${esc(formatDuration(job.elapsedMs))}</span>`);
+        chips.push(`<span class="meta-chip mono"${startAttr}>${esc(formatDuration(job.elapsedMs))}</span>`);
         const tok = formatTokens(job.tokenUsage);
-        if (tok) metaItems.push(esc(tok));
-        if (job.filesChanged && job.filesChanged.length > 0) metaItems.push(esc(job.filesChanged.length + " 文件"));
-        if (job.branchName) metaItems.push(`<span class="mono-tag">${esc(job.branchName)}</span>`);
+        if (tok) chips.push(`<span class="meta-chip mono">${esc(tok)}</span>`);
+        if (job.filesChanged && job.filesChanged.length > 0) chips.push(`<span class="meta-chip">${esc(job.filesChanged.length + " 文件")}</span>`);
+        if (job.branchName) chips.push(`<span class="meta-chip mono">${esc(job.branchName)}</span>`);
 
         let bodyHtml = "";
 
@@ -1274,30 +1641,20 @@
           bodyHtml += `<div class="timeline"><div class="ev-row"><span class="ev-dot running"></span><span class="ev-tag">${esc(job.phase || "run")}</span><span class="ev-text">${esc(job.lastEvent)}</span></div></div>`;
         }
 
-        if (job.status === "running") {
-          const draft = state.steerDrafts.get(job.jobId) || "";
-          bodyHtml += `
-            <div class="input-row">
-              <input class="text-input" data-steer-input="${esc(job.jobId)}" type="text" value="${esc(draft)}" placeholder="向运行中的 Codex 发送纠偏指令（Enter 发送）…" />
-              <button class="btn sm soft-primary" data-steer-btn="${esc(job.jobId)}" type="button">Steer</button>
-              <button class="btn sm danger" data-stop-btn="${esc(job.jobId)}" type="button">停止</button>
-            </div>`;
-        }
-
         if (job.status === "awaiting_input" && job.pendingRequest) {
           const req = job.pendingRequest;
           const cmdText = req.params?.command || req.params?.questions?.map((q) => q.question).join(" / ") || req.method;
           const isQuestion = /requestUserInput/i.test(req.method || "") || Array.isArray(req.params?.questions);
           const ansDraft = state.answerDrafts.get(job.jobId) || "";
           bodyHtml += `<div class="approval-box">
-            <div><strong>需要你的确认</strong></div>
+            <div class="approval-title">等待你的审批 / 回复</div>
             <div class="approval-cmd">${esc(cmdText)}</div>
             ${isQuestion
-              ? `<div class="input-row">
-                   <input class="text-input" data-answer-input="${esc(job.jobId)}" data-req-id="${esc(req.requestId)}" type="text" value="${esc(ansDraft)}" placeholder="输入回复（Enter 提交）…" />
+              ? `<div style="display:flex;gap:6px;margin-top:8px;">
+                   <input class="live-input" data-answer-input="${esc(job.jobId)}" data-req-id="${esc(req.requestId)}" type="text" value="${esc(ansDraft)}" placeholder="输入回复（Enter 提交）…" />
                    <button class="btn sm primary" data-answer-btn="${esc(job.jobId)}" data-req-id="${esc(req.requestId)}" type="button">提交</button>
                  </div>`
-              : `<div class="card-actions">
+              : `<div class="action-grid">
                    <button class="btn sm ok" data-respond-btn="${esc(job.jobId)}" data-req-id="${esc(req.requestId)}" data-decision="accept" type="button">批准本次</button>
                    <button class="btn sm" data-respond-btn="${esc(job.jobId)}" data-req-id="${esc(req.requestId)}" data-decision="acceptForSession" type="button">本会话允许</button>
                    <button class="btn sm danger" data-respond-btn="${esc(job.jobId)}" data-req-id="${esc(req.requestId)}" data-decision="decline" type="button">拒绝</button>
@@ -1312,9 +1669,9 @@
           state.selectedFindings.set(job.jobId, selectedSet);
           bodyHtml += `<div class="verdict-box"><strong>${esc(rev.verdict || "review")}</strong> — ${esc(rev.summary || "")}</div>`;
           if (findings.length > 0) {
-            bodyHtml += `<div class="findings-head">
-              <span>已选 ${selectedSet.size} / ${findings.length} 项</span>
-              <button class="btn sm ghost" data-toggle-findings="${esc(job.jobId)}" type="button">${selectedSet.size === findings.length ? "取消全选" : "全选"}</button>
+            bodyHtml += `<div class="findings-bar">
+              <span>已选 ${selectedSet.size} / ${findings.length} 项发现</span>
+              <button class="btn xs ghost" data-toggle-findings="${esc(job.jobId)}" type="button">${selectedSet.size === findings.length ? "取消全选" : "全选"}</button>
             </div>`;
             bodyHtml += `<div class="findings-list">${findings
               .map((f, i) => {
@@ -1334,7 +1691,7 @@
                 </div>`;
               })
               .join("")}</div>`;
-            bodyHtml += `<div class="card-actions">
+            bodyHtml += `<div class="action-grid">
               <button class="btn sm primary" data-fix-agy="${esc(job.jobId)}" type="button">交给 Antigravity 修复</button>
               <button class="btn sm" data-fix-codex="${esc(job.jobId)}" type="button">交给 Codex 修复</button>
               <button class="btn sm ghost" data-ask-job="${esc(job.jobId)}" type="button">追问</button>
@@ -1351,9 +1708,9 @@
 
         const footerBtns = [];
         if (job.worktreeExists) {
-          footerBtns.push(`<button class="btn sm" data-wt-diff="${esc(job.jobId)}" type="button">查看 Worktree Diff</button>`);
+          footerBtns.push(`<button class="btn sm" data-wt-diff="${esc(job.jobId)}" type="button">查看 Diff</button>`);
           if (!isLive) {
-            footerBtns.push(`<button class="btn sm soft-primary" data-wt-merge="${esc(job.jobId)}" type="button">合并到主工作区</button>`);
+            footerBtns.push(`<button class="btn sm soft" data-wt-merge="${esc(job.jobId)}" type="button">合并回主分支</button>`);
             const confirming = state.confirmCleanupJobId === job.jobId;
             footerBtns.push(
               confirming
@@ -1371,7 +1728,7 @@
           footerBtns.push(`<button class="btn sm" data-retry-job="${esc(job.jobId)}" type="button">重试</button>`);
         }
         if (footerBtns.length > 0) {
-          bodyHtml += `<div class="card-actions">${footerBtns.join("")}</div>`;
+          bodyHtml += `<div class="action-grid">${footerBtns.join("")}</div>`;
         }
 
         const logOpen = state.expandedLogs.has(job.jobId);
@@ -1380,16 +1737,29 @@
           <pre class="raw-log" id="log-${esc(job.jobId)}">展开加载日志…</pre>
         </details>`;
 
+        let liveBarHtml = "";
+        if (job.status === "running") {
+          const draft = state.steerDrafts.get(job.jobId) || "";
+          liveBarHtml = `<div class="live-bar">
+            <input class="live-input" data-steer-input="${esc(job.jobId)}" type="text" value="${esc(draft)}" placeholder="向运行中的 Codex 发送纠偏指令 (Enter)…" />
+            <button class="btn sm soft" data-steer-btn="${esc(job.jobId)}" type="button">Steer</button>
+            <button class="btn sm danger" data-stop-btn="${esc(job.jobId)}" type="button">停止</button>
+          </div>`;
+        }
+
         return `<article class="job-card ${esc(job.status)}">
-          <div class="job-head">
-            <div class="job-head-left">
-              <span class="status-pill ${esc(job.status)}">${isLive ? '<span class="pulse"></span>' : ""}${esc(statusLabel)}</span>
-              <span class="job-kind">${esc(kindLabel)}</span>
+          <div class="job-inner">
+            <div class="job-top">
+              <div class="job-top-l">
+                <span class="status-pill ${esc(job.status)}">${isLive ? '<span class="pulse"></span>' : ""}${esc(statusLabel)}</span>
+                <span class="job-kind">${esc(kindLabel)}</span>
+              </div>
+              <span class="job-id" data-copy="${esc(job.jobId)}" title="点击复制 Job ID">${esc(job.jobId)}</span>
             </div>
-            <span class="job-id" data-copy="${esc(job.jobId)}" title="点击复制 Job ID">${esc(job.jobId)}</span>
+            <div class="job-meta">${chips.join("")}</div>
+            ${bodyHtml}
           </div>
-          <div class="job-meta">${metaItems.join('<span class="meta-dot">·</span>')}</div>
-          ${bodyHtml}
+          ${liveBarHtml}
         </article>`;
       }
 
@@ -1409,7 +1779,6 @@
       function renderJobs(data, { forceRender = false } = {}) {
         const container = $("jobsList");
         const focusSnapshot = captureActiveInputState();
-        // Avoid interrupting typing during background polls unless forced by explicit user action.
         if (focusSnapshot && !forceRender) {
           return;
         }
@@ -1420,24 +1789,34 @@
           ? allJobs.filter((j) => j.isCurrentConversation)
           : allJobs;
 
-        $("jobsCount").textContent = String(jobs.length);
+        $("jobsSecTitle").textContent = "任务动态 · " + jobs.length;
 
         if (jobs.length === 0) {
-          container.innerHTML = `<div class="empty-card">
-            <div>${
+          container.innerHTML = `<div class="empty-state">
+            <div class="empty-ico">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 4.5h10M3 8h7M3 11.5h5"/>
+              </svg>
+            </div>
+            <div class="empty-title">${
               state.scope === "current" && allJobs.length > 0
-                ? "当前会话暂无 Codex 任务，可切换到「本仓库全部」查看历史。"
-                : "还没有 Codex 任务记录"
+                ? "当前会话暂无 Codex 任务"
+                : "暂无 Codex 运行记录"
+            }</div>
+            <div class="empty-desc">${
+              state.scope === "current" && allJobs.length > 0
+                ? "可切换到「本仓库全部」查看历史，或直接发起新任务。"
+                : "在左侧输入 /codex，或点击下方快速发起审查与编码委派。"
             }</div>
             <div class="empty-actions">
               <button class="btn sm primary" id="emptyReviewBtn" type="button">发起代码审查</button>
-              <button class="btn sm" id="emptyDrawerBtn" type="button">打开快捷发起</button>
+              <button class="btn sm" id="emptyLaunchBtn" type="button">打开配置发起</button>
             </div>
           </div>`;
           const er = $("emptyReviewBtn");
-          if (er) er.onclick = () => $("launchReviewBtn").click();
-          const ed = $("emptyDrawerBtn");
-          if (ed) ed.onclick = () => { if (!state.drawerOpen) $("drawerToggleBtn").click(); };
+          if (er) er.onclick = () => $("heroQuickReviewBtn").click();
+          const el = $("emptyLaunchBtn");
+          if (el) el.onclick = () => switchView("launch");
           return;
         }
 
@@ -1557,7 +1936,7 @@
                 body: JSON.stringify({ workspace: ws, jobId, requestId, decision })
               });
               const d = await r.json();
-              showToast(d.ok ? "已发送确认" : (d.error || "发送失败"));
+              showToast(d.ok ? "已发送审批响应" : (d.error || "发送失败"));
               pollNow(true);
             } catch {
               showToast("发送失败");
@@ -1648,7 +2027,7 @@
         document.querySelectorAll("[data-wt-diff]").forEach((btn) => {
           btn.onclick = () => {
             state.diffJobId = btn.getAttribute("data-wt-diff") || "";
-            loadDiff();
+            switchView("diff");
           };
         });
         document.querySelectorAll("[data-wt-merge]").forEach((btn) => {
@@ -1712,6 +2091,7 @@
         });
       }
 
+      /* ── Diff View Rendering ── */
       function formatPatchHtml(patch) {
         return String(patch || "")
           .split(/\r?\n/)
@@ -1731,9 +2111,11 @@
         const stats = $("diffStats");
         const resetBtn = $("diffResetBtn");
         const refreshBtn = $("diffRefreshBtn");
+        const diffBadge = $("navDiffBadge");
         if (!ws) {
           stats.innerHTML = "";
-          area.innerHTML = '<div style="font-size:12px;color:var(--soft);padding:4px 0;">请先选择工作区</div>';
+          diffBadge.textContent = "0";
+          area.innerHTML = '<div class="empty-state"><div class="empty-title">请先选择工作区</div></div>';
           return;
         }
         refreshBtn.classList.add("spin");
@@ -1745,36 +2127,40 @@
           state.diffLoadedForWs = ws;
           resetBtn.style.display = d.source === "worktree" ? "inline-flex" : "none";
           $("diffTitle").textContent = d.source === "worktree"
-            ? `Worktree Diff (${d.branchName || state.diffJobId})`
-            : "工作区 Diff";
+            ? `Worktree · ${d.branchName || state.diffJobId}`
+            : `主工作区 · ${state.lastStatus?.workspaceName || ""}`;
+
+          const fileCount = (d.files || []).length;
+          diffBadge.textContent = String(fileCount);
 
           if (!d.isGit) {
-            stats.innerHTML = "";
-            area.innerHTML = '<div style="font-size:12px;color:var(--soft);padding:4px 0;">当前目录不是 Git 仓库</div>';
+            stats.innerHTML = '<span style="color:var(--soft);font-weight:500;">非 Git 仓库</span>';
+            area.innerHTML = '<div class="empty-state"><div class="empty-title">当前目录不是 Git 仓库</div></div>';
             return;
           }
-          if (!d.files || d.files.length === 0) {
-            stats.innerHTML = '<span style="color:var(--soft);">干净</span>';
-            area.innerHTML = '<div style="font-size:12px;color:var(--soft);padding:4px 0;">暂无未提交改动</div>';
+          if (fileCount === 0) {
+            stats.innerHTML = '<span style="color:var(--ok);font-weight:500;">工作区干净</span>';
+            area.innerHTML = '<div class="empty-state"><div class="empty-title">暂无未提交改动</div><div class="empty-desc">Codex 修改代码后可在此逐文件预览补丁。</div></div>';
             return;
           }
 
-          stats.innerHTML = `<span class="stat-add">+${d.summary?.added || 0}</span><span class="stat-del">-${d.summary?.deleted || 0}</span><span style="color:var(--soft);">· ${d.files.length} 文件</span>`;
+          stats.innerHTML = `<span class="stat-add">+${d.summary?.added || 0}</span><span class="stat-del">-${d.summary?.deleted || 0}</span><span style="color:var(--soft);font-weight:500;">· ${fileCount} 文件</span>`;
           area.innerHTML = d.files
             .map((f) => {
               const badgeCls = f.status === "?" ? "Q" : f.status;
               const isOpen = state.expandedDiffFiles.has(f.path);
               return `<details class="diff-file" data-diff-path="${esc(f.path)}" ${isOpen ? "open" : ""}>
                 <summary>
-                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                    <span class="diff-badge ${esc(badgeCls)}">${esc(f.status)}</span>${esc(f.path)}
+                  <span style="display:flex;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                    <span class="diff-badge ${esc(badgeCls)}">${esc(f.status)}</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;">${esc(f.path)}</span>
                   </span>
-                  <span class="diff-stats"><span class="stat-add">+${f.added}</span><span class="stat-del">-${f.deleted}</span></span>
+                  <span class="diff-nums" style="font-size:11px;flex-shrink:0;"><span class="stat-add">+${f.added}</span><span class="stat-del">-${f.deleted}</span></span>
                 </summary>
                 <pre class="diff-patch">${formatPatchHtml(f.patch || "(无文本补丁)")}</pre>
               </details>`;
             })
-            .join("") + (d.truncated ? '<div style="font-size:11px;color:var(--soft);margin-top:6px;">已达 128KB 预览上限，部分补丁已截断</div>' : "");
+            .join("") + (d.truncated ? '<div style="font-size:11px;color:var(--soft);text-align:center;">已达 128KB 预览上限，部分补丁已截断</div>' : "");
 
           area.querySelectorAll("[data-diff-path]").forEach((det) => {
             det.ontoggle = () => {
@@ -1784,7 +2170,7 @@
             };
           });
         } catch {
-          area.innerHTML = '<div style="font-size:12px;color:var(--err-ink);padding:4px 0;">读取 Git Diff 失败</div>';
+          area.innerHTML = '<div class="empty-state"><div class="empty-title">读取 Git Diff 失败</div></div>';
         } finally {
           refreshBtn.classList.remove("spin");
         }
@@ -1798,7 +2184,7 @@
           const d = await r.json();
           if (Array.isArray(d.models)) {
             state.models = d.models;
-            renderDrawerChips();
+            renderLaunchStudio();
           }
         } catch {
           // Non-fatal options fetch failure.
@@ -1819,8 +2205,11 @@
           }
           renderQuota(data.quota);
           renderAlerts(data);
-          renderWorkspaceBar(data);
+          renderHero(data);
           renderJobs(data, { forceRender });
+          if (state.activeView === "launch") {
+            renderLaunchStudio();
+          }
           if (data.workspaceRoot && state.diffLoadedForWs !== data.workspaceRoot) {
             loadDiff();
           }
@@ -1836,7 +2225,7 @@
         state.pollTimer = setTimeout(() => pollNow(false), ms);
       }
 
-      // Live 1s elapsed ticker for active jobs without touching the DOM structure
+      // Live 1s elapsed timer for active jobs
       state.tickTimer = setInterval(() => {
         if (document.hidden) return;
         const now = Date.now();
@@ -1848,12 +2237,22 @@
         });
       }, 1000);
 
-      // Static controls
+      // Navigation & Controls
+      $("navJobs").onclick = () => switchView("jobs");
+      $("navLaunch").onclick = () => { switchView("launch"); renderLaunchStudio(); };
+      $("navDiff").onclick = () => switchView("diff");
+      $("heroSwitchProjBtn").onclick = () => { switchView("launch"); renderLaunchStudio(); };
+      $("heroGoLaunchBtn").onclick = () => { switchView("launch"); renderLaunchStudio(); };
+      $("heroQuickReviewBtn").onclick = () => {
+        const flags = buildCommandFlags();
+        sendToChat("/codex review" + (flags ? " " + flags : ""));
+      };
+
       $("refreshBtn").onclick = async () => {
         const btn = $("refreshBtn");
         btn.classList.add("spin");
         await pollNow(true);
-        if (state.drawerOpen) await loadOptions(true);
+        await loadOptions(true);
         await loadDiff();
         btn.classList.remove("spin");
       };
@@ -1870,32 +2269,12 @@
         }
       };
 
-      $("wsSelect").onchange = (e) => {
-        state.selectedWorkspace = e.target.value || "";
-        state.diffJobId = "";
-        state.diffLoadedForWs = "";
-        state.expandedDiffFiles.clear();
-        pollNow(true);
-      };
-
-      $("drawerToggleBtn").onclick = () => {
-        state.drawerOpen = !state.drawerOpen;
-        $("quickDrawer").classList.toggle("open", state.drawerOpen);
-        $("drawerToggleBtn").textContent = state.drawerOpen ? "收起" : "快捷发起";
-        if (state.drawerOpen && state.models.length === 0) {
-          loadOptions(false);
-        } else {
-          renderDrawerChips();
-        }
-      };
-
       $("tabCurrent").onclick = () => {
         state.scope = "current";
         $("tabCurrent").classList.add("active");
         $("tabAll").classList.remove("active");
         if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
       };
-
       $("tabAll").onclick = () => {
         state.scope = "all";
         $("tabAll").classList.add("active");
@@ -1906,25 +2285,26 @@
       $("launchReviewBtn").onclick = () => {
         const flags = buildCommandFlags();
         sendToChat("/codex review" + (flags ? " " + flags : ""));
+        switchView("jobs");
       };
-
       $("launchAdvBtn").onclick = () => {
         const flags = buildCommandFlags();
         const focus = ($("rescuePromptInput").value || "").trim();
         sendToChat("/codex adversarial" + (flags ? " " + flags : "") + (focus ? " " + focus : ""));
         if (focus) $("rescuePromptInput").value = "";
+        switchView("jobs");
       };
-
       const triggerRescue = () => {
         const flags = buildCommandFlags();
         const prompt = ($("rescuePromptInput").value || "").trim();
         if (!prompt) {
-          showToast("请先输入任务说明");
+          showToast("请先输入任务指令");
           $("rescuePromptInput").focus();
           return;
         }
         sendToChat("/codex rescue" + (flags ? " " + flags : "") + " " + prompt);
         $("rescuePromptInput").value = "";
+        switchView("jobs");
       };
       $("launchRescueBtn").onclick = triggerRescue;
       $("rescuePromptInput").onkeydown = (e) => {
@@ -1964,7 +2344,6 @@
           if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
         }
       });
-
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) pollNow(false);
       });
