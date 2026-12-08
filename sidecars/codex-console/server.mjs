@@ -937,17 +937,37 @@ export function createConsoleApi(options = {}) {
   };
 }
 
-function extractSdkParams(req) {
+export function extractSdkParams(req) {
   const out = {};
-  if (req && typeof req === "object") {
+  if (typeof req === "string" && req.trim()) {
+    try {
+      const parsed = JSON.parse(req);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        Object.assign(out, parsed);
+      }
+    } catch {
+      // Ignore malformed string payload.
+    }
+    return out;
+  }
+  if (req && typeof req === "object" && !Array.isArray(req)) {
+    // sidecar_sdk passes flat query params (GET) or parsed JSON body (POST) directly as `req`.
+    for (const [k, v] of Object.entries(req)) {
+      if (k !== "query" && k !== "body" && k !== "headers" && k !== "raw" && v !== undefined) {
+        out[k] = v;
+      }
+    }
     if (req.query && typeof req.query === "object") {
       Object.assign(out, req.query);
     }
-    if (req.body && typeof req.body === "object") {
+    if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
       Object.assign(out, req.body);
     } else if (typeof req.body === "string" && req.body.trim()) {
       try {
-        Object.assign(out, JSON.parse(req.body));
+        const parsed = JSON.parse(req.body);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          Object.assign(out, parsed);
+        }
       } catch {
         // Ignore malformed string body.
       }

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
 import { runCommand } from "../scripts/lib/process.mjs";
 import { getPluginDataRoot, upsertJob } from "../scripts/lib/state-store.mjs";
-import { createConsoleApi } from "../sidecars/codex-console/server.mjs";
+import { createConsoleApi, extractSdkParams } from "../sidecars/codex-console/server.mjs";
 import { createTempGitRepo, getDeadPid, withTempPluginData } from "./test-helpers.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -190,7 +190,24 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     assert.equal(cfgRes.ok, true);
     assert.equal(cfgRes.config.stopReviewGate, true);
 
-    // 4. Direct execution endpoints: startTask, startReview, forkThread
+    // 4. Direct execution endpoints & sidecar_sdk flat params extraction
+    assert.deepEqual(
+      extractSdkParams({ workspace: repo, conversationId: "conv-1", refresh: "1" }),
+      { workspace: repo, conversationId: "conv-1", refresh: "1" }
+    );
+    assert.deepEqual(
+      extractSdkParams({ workspace: repo, stopReviewGate: true }),
+      { workspace: repo, stopReviewGate: true }
+    );
+    assert.deepEqual(
+      extractSdkParams(JSON.stringify({ workspace: repo, mode: "adversarial" })),
+      { workspace: repo, mode: "adversarial" }
+    );
+    assert.deepEqual(
+      extractSdkParams({ query: { workspace: repo }, body: { guidance: "focus" } }),
+      { workspace: repo, guidance: "focus" }
+    );
+
     const directTask = await api.startTask({
       workspace: repo,
       prompt: "Fix edge case in parser and run tests"
