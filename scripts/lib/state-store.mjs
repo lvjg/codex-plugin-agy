@@ -30,13 +30,35 @@ function getDefaultFallbackRoot() {
   return path.join(os.tmpdir(), `codex-bridge-agy-${safeUser}`);
 }
 
+function derivePluginDataFromSidecarEnv() {
+  const execDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR?.trim();
+  if (!execDataDir) {
+    return null;
+  }
+  const resolved = path.resolve(execDataDir);
+  const marker = `${path.sep}sidecar_data${path.sep}`;
+  const idx = resolved.lastIndexOf(marker);
+  if (idx > 0) {
+    const appDataDir = resolved.slice(0, idx);
+    return path.join(appDataDir, "plugin_data", "codex-bridge");
+  }
+  return null;
+}
+
 export function getPluginDataRoot() {
   const envDir = process.env.PLUGIN_DATA?.trim();
-  return envDir ? path.resolve(envDir) : getDefaultFallbackRoot();
+  if (envDir) {
+    return path.resolve(envDir);
+  }
+  const derived = derivePluginDataFromSidecarEnv();
+  if (derived) {
+    return derived;
+  }
+  return getDefaultFallbackRoot();
 }
 
 function ensurePluginDataRootDir() {
-  const isFallback = !process.env.PLUGIN_DATA?.trim();
+  const isFallback = !process.env.PLUGIN_DATA?.trim() && !derivePluginDataFromSidecarEnv();
   const root = getPluginDataRoot();
   fs.mkdirSync(root, { recursive: true, mode: isFallback ? 0o700 : 0o755 });
   if (isFallback && process.platform !== "win32") {
@@ -61,6 +83,64 @@ export function isJobActive(job) {
     (job?.status === "running" || job?.status === "awaiting_input") &&
     !isJobOwnerDead(job)
   );
+}
+
+export function normalizePersistedJob(job) {
+  if (!job) {
+    return null;
+  }
+  if ((job.status === "running" || job.status === "awaiting_input") && isJobOwnerDead(job)) {
+    return {
+      ...job,
+      status: "stale",
+      phase: "stale",
+      pendingRequest: null,
+      error: job.error ?? `Owner process (pid ${job.ownerPid}) is no longer running.`
+    };
+  }
+  return job;
+}
+
+export function resolveControlDir() {
+  return path.join(getPluginDataRoot(), "control");
+}
+
+export function listTrackedWorkspaceRoots() {
+  const stateRoot = path.join(getPluginDataRoot(), "state");
+  let entries;
+  try {
+    entries = fs.readdirSync(stateRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const results = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const stateFile = path.join(stateRoot, entry.name, "state.json");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+      const workspaceRoot =
+        (typeof parsed?.workspaceRoot === "string" && parsed.workspaceRoot.trim()) ||
+        jobs.find((j) => typeof j?.workspaceRoot === "string" && j.workspaceRoot.trim())?.workspaceRoot ||
+        null;
+      if (!workspaceRoot) {
+        continue;
+      }
+      const stat = fs.statSync(stateFile);
+      const newestJobAt = jobs[0]?.updatedAt ?? jobs[0]?.startedAt ?? null;
+      results.push({
+        workspaceRoot,
+        updatedAt: newestJobAt ?? stat.mtime.toISOString(),
+        stateFile
+      });
+    } catch {
+      // Ignore unreadable or corrupt state files during discovery.
+    }
+  }
+  return results.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
 }
 
 export function getWorkspaceKey(cwd) {
@@ -320,10 +400,12 @@ function pruneDiffHashes(map) {
 
 function saveStateUnlocked(cwd, nextState) {
   ensureStateDir(cwd);
+  const workspaceRoot = resolveWorkspaceRoot(cwd);
   const normalized = {
     ...defaultState(),
     ...nextState,
     version: STATE_VERSION,
+    workspaceRoot,
     config: {
       ...defaultState().config,
       ...(nextState.config ?? {})

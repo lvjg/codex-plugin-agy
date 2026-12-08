@@ -4,10 +4,10 @@ Manage active and completed Codex Bridge jobs in the current workspace.
 
 ## Status & Results
 
-1. Call `codex_status` with the active workspace `cwd`:
+1. Call `codex_status` with the active workspace `cwd` (or `project`):
    - If the user asked for a specific `jobId` (or the latest job result), pass `jobId` (resolving the newest job from `codex_status` if needed) and `includeRawLogTailLines: 40`.
-   - Otherwise call `codex_status(cwd, includeCompleted: true)` and render a compact table (`jobId`, `kind`, `status`, `phase`, `threadId`, `elapsedMs`, `logPath`).
-2. When returning a specific job result, include `finalMessage` (or `structuredReview` / `reviewText`), `filesChanged`, and a clickable link to `logPath` if output was truncated.
+   - Otherwise call `codex_status(cwd/project, includeCompleted: true)` and render a compact table (`jobId`, `kind`, `status`, `phase`, `model`, `elapsedMs`, `tokenUsage`, `threadId`, `logPath`).
+2. When returning a specific job result, include `finalMessage` (or `structuredReview` / `reviewText`), `recentEvents` (if helpful), `filesChanged`, `elapsedMs`, `tokenUsage`, and a clickable link to `logPath` if output was truncated.
 
 ## Cancellation (User Explicit Only)
 

@@ -10,8 +10,11 @@ An Antigravity-native plugin that delegates code reviews, adversarial audits, an
 - **Dual execution tracks**:
   - Fire-and-wait tools (`codex_review`, `codex_run`) use Antigravity's native `background: "always"` MCP execution (zero polling loops, visible in `/tasks`).
   - Handle-based tools (`codex_task_start`, `codex_wait`, `codex_steer`, `codex_interrupt`, `codex_respond`, `codex_thread_fork`) support mid-flight steering, bidirectional approvals, and multi-thread coordination.
-- **Antigravity-native Hooks & Single-Channel Routing**:
+- **Antigravity-native Hooks, Single-Channel Routing & Sidecar Console**:
   - Single linear delegation path (`rules/AGENTS.md` → `skills/codex` → `codex-bridge_runtime` MCP) with zero wrapper subagents and zero eager MCP tool schemas in unrelated conversations.
+  - **Live models, quota & lock-free project routing**: `codex_setup` dynamically queries `model/list` and `account/rateLimits/read`; all workspace tools accept `project` by name (resolved across active workspaces, `codex-bridge` history, and `~/.codex/config.toml` `[projects.*]` without touching Codex Desktop sqlite).
+  - **Multimodal & telemetry**: `codex_run` / `codex_task_start` / `codex_thread_fork` support `images` (`localImage`), unbounded model-advertised `effort` (e.g. `low..ultra`), `serviceTier`, structured progress timelines (`recentEvents`), and `thread/tokenUsage/updated` token telemetry.
+  - **Codex Console Sidecar (`sidecars/codex-console/`)**: optional Antigravity Aux Pane UI (`sidecar://codex-bridge/codex-console/`) showing live quota, structured step timeline, zero-token live Steer/Stop/Approval controls, review findings one-click fix, isolated worktree Diff & cleanup, and cross-conversation write conflict alerts.
   - `PreToolUse` transparently injects the active `conversationId` (and `transcriptPath` for `codex_transfer`) into `codex-bridge_runtime` MCP calls via `overwrite`, keeping concurrent sessions and `/btw` branches strictly isolated without cluttering chat transcripts.
   - `SessionStart` stays silent (`{}`) by default and only displays a notice when `stopReviewGate` is explicitly enabled.
   - Opt-in `Stop` review gate (`stopReviewGate: false` by default) uses git content-hash deduplication and `terminationReason` short-circuiting.
@@ -58,7 +61,11 @@ After installation, run `/codex setup` inside Antigravity to verify your local `
 | `/codex setup` | `references/setup.md` | Check CLI/auth health, active default model, and toggle workspace `stopReviewGate` |
 | `/codex transfer` | `references/transfer.md` | Compress and transfer an Antigravity `transcript.jsonl` into a resumable Codex thread |
 
-**Custom Model & Reasoning Effort**: By default, `model` and `effort` are left unset to inherit `~/.codex/config.toml`. You can override them per request (e.g., `/codex adversarial --model gpt-5.4-mini --effort high`, `/codex review --model gpt-5.4-mini`, `/codex rescue --model gpt-5.4 ...`, or natural language such as "用 gpt-5.4-mini 跑一次 codex review"). Note: `effort` applies to `mode: "adversarial"` reviews and task/fork workflows (not standard `review/start`).
+**Custom Model, Reasoning Effort, Service Tier & Project**: By default, `model`, `effort`, and `serviceTier` are left unset to inherit `~/.codex/config.toml`. You can override them per request in any normal conversation without `/swarm` (e.g., `/codex adversarial --model gpt-6.2-sol --effort high`, `/codex review --project my-repo`, `/codex rescue --tier priority --image /abs/path/mockup.png ...`). Run `/codex setup` to see live available models, supported effort levels, real-time remaining quota, and known projects.
+
+### Sidecar Console (`sidecars/codex-console`)
+
+An optional Antigravity Aux Pane web UI (`sidecar://codex-bridge/codex-console/`) built on `sidecar_sdk` and `window.sidecar`. Enable `codex-bridge/codex-console` in Antigravity's Sidecar settings (or `~/.gemini/config/config.json`) to monitor live step timelines, token usage, real-time account quota, and colorized Git/Worktree diffs, and to trigger zero-token mid-flight Steer, Stop, Approval responses, and worktree cleanup.
 
 ### MCP Tools (`codex-bridge_runtime`)
 

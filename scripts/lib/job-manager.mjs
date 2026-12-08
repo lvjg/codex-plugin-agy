@@ -1,11 +1,18 @@
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { extractAntigravityHandoff } from "./agy-session-transfer.mjs";
 import { WorkspaceAppServerPool } from "./app-server-mux.mjs";
-import { getCodexAuthStatusFromClient, getCodexAvailability } from "./codex-env.mjs";
+import {
+  getCodexAuthStatusFromClient,
+  getCodexAvailability,
+  getCodexModelsAndLimitsFromClient
+} from "./codex-env.mjs";
+import { consumeControlCommands } from "./control-queue.mjs";
 import { buildNativeReviewTarget, collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./git.mjs";
+import { isSidecarEnabled, listKnownProjects, resolveProjectCwd } from "./projects.mjs";
 import { interpolateTemplate, loadPromptTemplate, readJsonSchema } from "./prompts.mjs";
 import {
   appendJobLog,
@@ -15,6 +22,7 @@ import {
   getJobLogPath,
   isJobOwnerDead,
   listJobs,
+  normalizePersistedJob,
   readLogTail,
   setConfig,
   upsertJob
@@ -32,11 +40,53 @@ const MAX_WAIT_TIMEOUT_MS = 120_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
 const DEFAULT_INFERRED_COMPLETION_DELAY_MS = 1_500;
 const MAX_KNOWN_JOB_WORKSPACES = 200;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const LIB_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = path.resolve(LIB_DIR, "../..");
 
-function buildTurnInput(prompt) {
-  return [{ type: "text", text: String(prompt), text_elements: [] }];
+export function validateImagePaths(images) {
+  if (images === undefined || images === null) {
+    return [];
+  }
+  if (!Array.isArray(images)) {
+    throw new Error("`images` must be an array of local image file paths.");
+  }
+  const validated = [];
+  for (const raw of images) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new Error("Each entry in `images` must be a non-empty file path string.");
+    }
+    const resolved = path.resolve(raw.trim());
+    const ext = path.extname(resolved).toLowerCase();
+    if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
+      throw new Error(
+        `Unsupported image format "${ext || "(none)"}" for ${resolved}. Supported formats: ${[...ALLOWED_IMAGE_EXTENSIONS].join(", ")}.`
+      );
+    }
+    let stat;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      throw new Error(`Image file not found: ${resolved}`);
+    }
+    if (!stat.isFile()) {
+      throw new Error(`Image path must be a regular file: ${resolved}`);
+    }
+    if (stat.size > MAX_IMAGE_BYTES) {
+      throw new Error(`Image file exceeds 20MB limit (${Math.round(stat.size / (1024 * 1024))}MB): ${resolved}`);
+    }
+    validated.push(resolved);
+  }
+  return validated;
+}
+
+function buildTurnInput(prompt, images = []) {
+  const items = [{ type: "text", text: String(prompt), text_elements: [] }];
+  for (const imgPath of images) {
+    items.push({ type: "localImage", path: imgPath });
+  }
+  return items;
 }
 
 function buildThreadName(prompt) {
@@ -89,22 +139,6 @@ function parseJsonSafe(raw) {
   }
 }
 
-function normalizePersistedJob(job) {
-  if (!job) {
-    return null;
-  }
-  if ((job.status === "running" || job.status === "awaiting_input") && isJobOwnerDead(job)) {
-    return {
-      ...job,
-      status: "stale",
-      phase: "stale",
-      pendingRequest: null,
-      error: job.error ?? `Owner process (pid ${job.ownerPid}) is no longer running.`
-    };
-  }
-  return job;
-}
-
 function normalizeUserInputAnswerMap(rawMap) {
   const normalized = {};
   for (const [questionId, value] of Object.entries(rawMap)) {
@@ -155,13 +189,18 @@ export class CodexJobManager {
   constructor(options = {}) {
     this.pluginRoot = options.pluginRoot ?? process.env.PLUGIN_ROOT ?? DEFAULT_PLUGIN_ROOT;
     this.codexBin = options.codexBin ?? null;
+    this.codexConfigPath = options.codexConfigPath ?? undefined;
+    this.agyConfigPath = options.agyConfigPath ?? undefined;
     this.allowedTranscriptRoots = options.allowedTranscriptRoots ?? [];
     this.inferredCompletionDelayMs = options.inferredCompletionDelayMs ?? DEFAULT_INFERRED_COMPLETION_DELAY_MS;
+    this.setupRpcTimeoutMs = options.setupRpcTimeoutMs ?? 3_000;
 
     this.liveJobs = new Map(); // jobId -> LiveJob
     this.threadToJobId = new Map(); // threadId -> jobId
     this.jobWorkspaceRoots = new Map(); // bounded LRU jobId -> workspaceRoot
     this.waiters = new Set(); // Set<() => void>
+    this.controlTimer = null;
+    this.controlPolling = false;
 
     this.pool = new WorkspaceAppServerPool({
       codexBin: this.codexBin,
@@ -170,6 +209,18 @@ export class CodexJobManager {
       onServerRequest: (req) => this.#handleIncomingServerRequest(req),
       onServerRequestResolved: (req) => this.#handleServerRequestResolved(req)
     });
+  }
+
+  #resolveTargetCwd(args = {}, { allowEmpty = false } = {}) {
+    const resolved = resolveProjectCwd({
+      cwd: args.cwd,
+      project: args.project,
+      configPath: this.codexConfigPath
+    });
+    if (resolved) {
+      return resolved;
+    }
+    return allowEmpty ? null : path.resolve(process.cwd());
   }
 
   #rememberJobWorkspace(jobId, workspaceRoot) {
@@ -203,6 +254,60 @@ export class CodexJobManager {
     }
   }
 
+  #ensureControlPoller() {
+    if (this.controlTimer || this.liveJobs.size === 0) {
+      return;
+    }
+    this.controlTimer = setInterval(() => {
+      if (this.controlPolling || this.liveJobs.size === 0) {
+        return;
+      }
+      this.controlPolling = true;
+      consumeControlCommands(new Set(this.liveJobs.keys()), (cmd) => this.#dispatchControlCommand(cmd))
+        .catch(() => {})
+        .finally(() => {
+          this.controlPolling = false;
+          if (this.liveJobs.size === 0) {
+            this.#stopControlPoller();
+          }
+        });
+    }, 250);
+    this.controlTimer.unref?.();
+  }
+
+  #stopControlPoller() {
+    if (this.controlTimer) {
+      clearInterval(this.controlTimer);
+      this.controlTimer = null;
+    }
+  }
+
+  async #dispatchControlCommand(cmd) {
+    switch (cmd.action) {
+      case "stop":
+        return this.interruptJob({
+          jobId: cmd.jobId,
+          cleanupWorktree: Boolean(cmd.payload?.cleanupWorktree)
+        });
+      case "steer":
+        return this.steerJob({
+          jobId: cmd.jobId,
+          guidance: cmd.payload?.guidance
+        });
+      case "respond":
+        return this.respondToJob({
+          jobId: cmd.jobId,
+          requestId: cmd.payload?.requestId,
+          decision: cmd.payload?.decision,
+          answer: cmd.payload?.answer,
+          answers: cmd.payload?.answers,
+          result: cmd.payload?.result
+        });
+      default:
+        throw new Error(`Unsupported control command action: ${cmd.action}`);
+    }
+  }
+
   #evictLiveJob(live) {
     if (!live) {
       return;
@@ -212,6 +317,9 @@ export class CodexJobManager {
       if (jid === live.jobId) {
         this.threadToJobId.delete(tid);
       }
+    }
+    if (this.liveJobs.size === 0) {
+      this.#stopControlPoller();
     }
   }
 
@@ -276,13 +384,21 @@ export class CodexJobManager {
   }
 
   #serializeJobRecord(live) {
+    const startMs = live.startedAt ? Date.parse(live.startedAt) : Date.now();
+    const endMs = live.completedAt ? Date.parse(live.completedAt) : Date.now();
+    const elapsedMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : 0;
     return {
       jobId: live.jobId,
       kind: live.kind,
       mode: live.mode ?? null,
+      model: live.model ?? null,
+      effort: live.effort ?? null,
+      serviceTier: live.serviceTier ?? null,
       status: live.status,
       phase: live.capture?.phase ?? live.phase ?? null,
       lastEvent: live.capture?.lastEvent ?? live.lastEvent ?? null,
+      recentEvents: live.capture?.recentEvents ? [...live.capture.recentEvents] : (live.recentEvents ?? []),
+      tokenUsage: live.capture?.tokenUsage ?? live.tokenUsage ?? null,
       ownerPid: live.ownerPid ?? process.pid,
       ephemeral: Boolean(live.ephemeral),
       workspaceRoot: live.workspaceRoot,
@@ -297,6 +413,7 @@ export class CodexJobManager {
       startedAt: live.startedAt,
       updatedAt: live.updatedAt ?? live.startedAt,
       completedAt: live.completedAt ?? null,
+      elapsedMs,
       filesChanged: live.filesChanged ?? [],
       finalMessage: live.finalMessage ?? null,
       reviewText: live.reviewText ?? null,
@@ -308,14 +425,29 @@ export class CodexJobManager {
   }
 
   #buildJobResultPayload(record, includeRawLogTailLines = 0) {
+    const startMs = record.startedAt ? Date.parse(record.startedAt) : Date.now();
+    const endMs = record.completedAt ? Date.parse(record.completedAt) : Date.now();
+    const elapsedMs =
+      typeof record.elapsedMs === "number" && Number.isFinite(record.elapsedMs)
+        ? record.elapsedMs
+        : Number.isFinite(startMs) && Number.isFinite(endMs)
+          ? Math.max(0, endMs - startMs)
+          : 0;
+
     const base = {
       jobId: record.jobId,
       kind: record.kind,
       mode: record.mode ?? undefined,
+      model: record.model ?? undefined,
+      effort: record.effort ?? undefined,
+      serviceTier: record.serviceTier ?? undefined,
       status: record.status,
       phase: record.phase,
       threadId: record.threadId,
       turnId: record.turnId,
+      elapsedMs,
+      tokenUsage: record.tokenUsage ?? undefined,
+      recentEvents: Array.isArray(record.recentEvents) && record.recentEvents.length > 0 ? record.recentEvents : undefined,
       worktreePath: record.worktreePath ?? undefined,
       branchName: record.branchName ?? undefined,
       filesChanged: record.filesChanged ?? [],
@@ -363,9 +495,6 @@ export class CodexJobManager {
   }
 
   async setup(args = {}) {
-    const cwd = path.resolve(args.cwd || process.cwd());
-    const workspaceRoot = resolveWorkspaceRoot(cwd);
-
     if (args.enableReviewGate === true && args.disableReviewGate === true) {
       throw new Error("Cannot pass both `enableReviewGate: true` and `disableReviewGate: true`.");
     }
@@ -384,8 +513,24 @@ export class CodexJobManager {
       configPatch.strictStopGate = args.strictStopGate;
     }
 
-    const config = Object.keys(configPatch).length > 0 ? setConfig(workspaceRoot, configPatch) : getConfig(workspaceRoot);
-    const availability = getCodexAvailability(workspaceRoot, { codexBin: this.codexBin });
+    const resolvedCwd = this.#resolveTargetCwd(args, { allowEmpty: true });
+    if (!resolvedCwd && Object.keys(configPatch).length > 0) {
+      throw new Error("Modifying workspace stop-gate settings requires `cwd` or `project`.");
+    }
+
+    const workspaceRoot = resolvedCwd ? resolveWorkspaceRoot(resolvedCwd) : null;
+    const config = workspaceRoot
+      ? Object.keys(configPatch).length > 0
+        ? setConfig(workspaceRoot, configPatch)
+        : getConfig(workspaceRoot)
+      : null;
+    const probeCwd = workspaceRoot ?? process.cwd();
+    const availability = getCodexAvailability(probeCwd, { codexBin: this.codexBin });
+    const projects = listKnownProjects({
+      workspacePaths: workspaceRoot ? [workspaceRoot] : [],
+      configPath: this.codexConfigPath
+    });
+    const sidecarEnabled = isSidecarEnabled("codex-bridge/codex-console", this.agyConfigPath);
 
     if (!availability.available) {
       return {
@@ -394,15 +539,23 @@ export class CodexJobManager {
         version: availability.version,
         authenticated: false,
         capabilities: { steer: false, fork: false },
+        workspaceRoot,
         config,
+        projects,
+        sidecarEnabled,
         diagnostics: availability.detail
       };
     }
 
     let auth = { loggedIn: false, authMethod: null, provider: null, detail: "not checked" };
+    let models = null;
+    let rateLimits = null;
     try {
-      const client = await this.pool.getClient(workspaceRoot);
-      auth = await getCodexAuthStatusFromClient(client, workspaceRoot);
+      const client = await this.pool.getClient(probeCwd);
+      auth = await getCodexAuthStatusFromClient(client, probeCwd);
+      const extras = await getCodexModelsAndLimitsFromClient(client, { timeoutMs: this.setupRpcTimeoutMs });
+      models = extras.models;
+      rateLimits = extras.rateLimits;
     } catch (err) {
       auth = {
         loggedIn: false,
@@ -421,11 +574,17 @@ export class CodexJobManager {
       provider: auth.provider,
       defaultModel: auth.defaultModel ?? null,
       defaultReasoningEffort: auth.defaultReasoningEffort ?? null,
+      defaultServiceTier: auth.defaultServiceTier ?? null,
+      models,
+      rateLimits,
       capabilities: {
         steer: "probed_on_call",
         fork: "probed_on_call"
       },
+      workspaceRoot,
       config,
+      projects,
+      sidecarEnabled,
       diagnostics: auth.detail
     };
   }
@@ -520,12 +679,13 @@ export class CodexJobManager {
   }
 
   async #launchTask(args = {}, { waitForCompletion = false } = {}) {
-    const resolvedCwd = path.resolve(args.cwd || process.cwd());
+    const resolvedCwd = this.#resolveTargetCwd(args);
     const workspaceRoot = resolveWorkspaceRoot(resolvedCwd);
     const prompt = String(args.prompt ?? "").trim();
     if (!prompt) {
       throw new Error("`prompt` is required.");
     }
+    const validatedImages = validateImagePaths(args.images);
 
     const jobId = generateJobId("task");
     const logPath = getJobLogPath(workspaceRoot, jobId);
@@ -600,6 +760,9 @@ export class CodexJobManager {
       jobId,
       kind: "task",
       mode: sandbox,
+      model: args.model ?? null,
+      effort: args.effort ?? null,
+      serviceTier: args.serviceTier ?? null,
       status: "running",
       ownerPid: process.pid,
       ephemeral,
@@ -623,6 +786,7 @@ export class CodexJobManager {
       capture: null
     };
 
+    let lastProgressPersistMs = 0;
     let entry;
     try {
       entry = client.registerCapture(threadId, {
@@ -631,7 +795,18 @@ export class CodexJobManager {
         inferredCompletionDelayMs: this.inferredCompletionDelayMs,
         onProgress: ({ message, phase }) => {
           live.updatedAt = new Date().toISOString();
-          appendJobLog(logPath, `[${phase ?? "progress"}] ${message}`);
+          if (message) {
+            appendJobLog(logPath, `[${phase ?? "progress"}] ${message}`);
+          }
+          const nowMs = Date.now();
+          if (message || nowMs - lastProgressPersistMs >= 500) {
+            lastProgressPersistMs = nowMs;
+            try {
+              upsertJob(workspaceRoot, this.#serializeJobRecord(live));
+            } catch {
+              // Non-fatal progress snapshot persistence failure.
+            }
+          }
         }
       });
     } catch (err) {
@@ -643,6 +818,7 @@ export class CodexJobManager {
     this.liveJobs.set(jobId, live);
     this.threadToJobId.set(threadId, jobId);
     this.#rememberJobWorkspace(jobId, workspaceRoot);
+    this.#ensureControlPoller();
 
     appendJobLog(logPath, `Started task job=${jobId} thread=${threadId} sandbox=${sandbox} cwd=${effectiveCwd}`);
     if (concurrencyWarning) {
@@ -651,13 +827,17 @@ export class CodexJobManager {
     upsertJob(workspaceRoot, this.#serializeJobRecord(live));
 
     try {
-      const turnRes = await client.request("turn/start", {
+      const turnStartParams = {
         threadId,
-        input: buildTurnInput(prompt),
+        input: buildTurnInput(prompt, validatedImages),
         model: args.model ?? null,
         effort: args.effort ?? null,
         outputSchema: args.outputSchema ?? null
-      });
+      };
+      if (args.serviceTier) {
+        turnStartParams.serviceTier = args.serviceTier;
+      }
+      const turnRes = await client.request("turn/start", turnStartParams);
       this.#recordStartedTurnId(live, entry, turnRes);
       live.updatedAt = new Date().toISOString();
       upsertJob(workspaceRoot, this.#serializeJobRecord(live));
@@ -730,7 +910,7 @@ export class CodexJobManager {
   }
 
   async runReview(args = {}) {
-    const resolvedCwd = path.resolve(args.cwd || process.cwd());
+    const resolvedCwd = this.#resolveTargetCwd(args);
     const workspaceRoot = ensureGitRepository(resolvedCwd);
     const mode = args.mode === "adversarial" ? "adversarial" : "standard";
     const focus = String(args.focus ?? "").trim();
@@ -764,6 +944,9 @@ export class CodexJobManager {
       jobId,
       kind: "review",
       mode,
+      model: args.model ?? null,
+      effort: mode === "adversarial" ? (args.effort ?? null) : null,
+      serviceTier: mode === "adversarial" ? (args.serviceTier ?? null) : null,
       status: "running",
       ownerPid: process.pid,
       ephemeral: true,
@@ -787,19 +970,32 @@ export class CodexJobManager {
       capture: null
     };
 
+    let lastReviewPersistMs = 0;
     const entry = client.registerCapture(sourceThreadId, {
       jobId,
       approvalPolicy: "never",
       inferredCompletionDelayMs: this.inferredCompletionDelayMs,
       onProgress: ({ message, phase }) => {
         live.updatedAt = new Date().toISOString();
-        appendJobLog(logPath, `[${phase ?? "review"}] ${message}`);
+        if (message) {
+          appendJobLog(logPath, `[${phase ?? "review"}] ${message}`);
+        }
+        const nowMs = Date.now();
+        if (message || nowMs - lastReviewPersistMs >= 500) {
+          lastReviewPersistMs = nowMs;
+          try {
+            upsertJob(workspaceRoot, this.#serializeJobRecord(live));
+          } catch {
+            // Non-fatal progress snapshot persistence failure.
+          }
+        }
       }
     });
     live.capture = entry.capture;
     this.liveJobs.set(jobId, live);
     this.threadToJobId.set(sourceThreadId, jobId);
     this.#rememberJobWorkspace(jobId, workspaceRoot);
+    this.#ensureControlPoller();
 
     appendJobLog(logPath, `Started ${mode} review job=${jobId} thread=${sourceThreadId} target=${target.label}`);
     upsertJob(workspaceRoot, this.#serializeJobRecord(live));
@@ -838,13 +1034,17 @@ export class CodexJobManager {
           REVIEW_INPUT: reviewContext
         });
 
-        const res = await client.request("turn/start", {
+        const reviewTurnParams = {
           threadId: sourceThreadId,
           input: buildTurnInput(prompt),
           model: args.model ?? null,
           effort: args.effort ?? null,
           outputSchema: schema
-        });
+        };
+        if (args.serviceTier) {
+          reviewTurnParams.serviceTier = args.serviceTier;
+        }
+        const res = await client.request("turn/start", reviewTurnParams);
         this.#recordStartedTurnId(live, entry, res);
       }
       live.updatedAt = new Date().toISOString();
@@ -885,7 +1085,8 @@ export class CodexJobManager {
   getStatus(args = {}) {
     if (args.jobId) {
       const live = this.liveJobs.get(args.jobId);
-      const lookupRoot = this.#resolveWorkspaceForJob(args.jobId, args.cwd ?? null);
+      const explicitCwd = this.#resolveTargetCwd(args, { allowEmpty: true });
+      const lookupRoot = this.#resolveWorkspaceForJob(args.jobId, explicitCwd);
       const record = live
         ? this.#serializeJobRecord(live)
         : normalizePersistedJob(getJob(lookupRoot, args.jobId));
@@ -895,7 +1096,7 @@ export class CodexJobManager {
       return this.#buildJobResultPayload(record, Number(args.includeRawLogTailLines) || 0);
     }
 
-    const cwd = path.resolve(args.cwd || process.cwd());
+    const cwd = this.#resolveTargetCwd(args);
     const workspaceRoot = resolveWorkspaceRoot(cwd);
 
     const persisted = listJobs(workspaceRoot);
@@ -928,14 +1129,22 @@ export class CodexJobManager {
         jobId: j.jobId,
         kind: j.kind,
         mode: j.mode,
+        model: j.model ?? undefined,
+        effort: j.effort ?? undefined,
+        serviceTier: j.serviceTier ?? undefined,
         status: j.status,
         phase: j.phase,
         threadId: j.threadId,
         turnId: j.turnId,
         conversationId: j.conversationId,
         elapsedMs: Math.max(0, endMs - startMs),
+        tokenUsage: j.tokenUsage ?? undefined,
         lastEvent: j.lastEvent,
+        recentEvents: Array.isArray(j.recentEvents) && j.recentEvents.length > 0 ? j.recentEvents : undefined,
+        filesChanged: j.filesChanged ?? [],
+        pendingRequest: j.pendingRequest ?? undefined,
         worktreePath: j.worktreePath ?? undefined,
+        branchName: j.branchName ?? undefined,
         logPath: j.logPath
       };
     });
@@ -954,7 +1163,7 @@ export class CodexJobManager {
       throw new Error("`jobIds` must be a non-empty array.");
     }
 
-    const explicitCwd = args.cwd ? path.resolve(args.cwd) : null;
+    const explicitCwd = this.#resolveTargetCwd(args, { allowEmpty: true });
     const waitMode = args.waitMode === "all" ? "all" : "any";
     const timeoutMs = Math.min(
       MAX_WAIT_TIMEOUT_MS,
@@ -1069,7 +1278,21 @@ export class CodexJobManager {
       const activeTurnId = steerRes?.turnId ?? turnId;
       live.turnId = activeTurnId;
       live.updatedAt = new Date().toISOString();
+      if (live.capture?.recentEvents) {
+        live.capture.recentEvents.push({
+          id: null,
+          at: live.updatedAt,
+          type: "steer",
+          summary: guidance.slice(0, 140),
+          status: "completed",
+          phase: live.capture.phase ?? "running"
+        });
+        if (live.capture.recentEvents.length > 30) {
+          live.capture.recentEvents.splice(0, live.capture.recentEvents.length - 30);
+        }
+      }
       appendJobLog(live.logPath, `[steer] ${guidance}`);
+      upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
       return {
         ok: true,
         jobId: live.jobId,
@@ -1093,7 +1316,8 @@ export class CodexJobManager {
 
   async interruptJob(args = {}) {
     const live = this.#resolveLiveJob(args);
-    const workspaceRoot = this.#resolveWorkspaceForJob(args.jobId ?? live?.jobId ?? null, args.cwd ?? null);
+    const explicitCwd = this.#resolveTargetCwd(args, { allowEmpty: true });
+    const workspaceRoot = this.#resolveWorkspaceForJob(args.jobId ?? live?.jobId ?? null, explicitCwd);
 
     if (live) {
       live.status = "cancelled";
@@ -1228,7 +1452,7 @@ export class CodexJobManager {
         "`worktree: \"create\"` on `codex_thread_fork` requires `prompt` so the isolated worktree is owned by a tracked task job."
       );
     }
-    const cwd = path.resolve(args.cwd || process.cwd());
+    const cwd = this.#resolveTargetCwd(args);
     const workspaceRoot = resolveWorkspaceRoot(cwd);
     const client = await this.#ensureClient(workspaceRoot);
 
@@ -1277,7 +1501,7 @@ export class CodexJobManager {
   }
 
   async transferSession(args = {}) {
-    const cwd = path.resolve(args.cwd || process.cwd());
+    const cwd = this.#resolveTargetCwd(args);
     const workspaceRoot = resolveWorkspaceRoot(cwd);
     const handoff = await extractAntigravityHandoff(workspaceRoot, args.transcriptPath, {
       conversationId: args.conversationId,
@@ -1311,6 +1535,7 @@ export class CodexJobManager {
   }
 
   async close() {
+    this.#stopControlPoller();
     const finalizers = [];
     for (const live of this.liveJobs.values()) {
       if (live.finalizePromise) {

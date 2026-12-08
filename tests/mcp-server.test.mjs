@@ -142,7 +142,13 @@ test("stdio MCP server handles initialize, tools/list, protocol errors, tools/ca
     const toolNames = listed.result.tools.map((t) => t.name).sort();
     assert.deepEqual(toolNames, expectedToolNames);
     const transferTool = listed.result.tools.find((t) => t.name === "codex_transfer");
-    assert.deepEqual(transferTool?.inputSchema?.required, ["cwd"]);
+    assert.ok(!(transferTool?.inputSchema?.required ?? []).includes("transcriptPath"));
+    const runTool = listed.result.tools.find((t) => t.name === "codex_run");
+    assert.equal(runTool?.inputSchema?.properties?.effort?.enum, undefined);
+    assert.equal(runTool?.inputSchema?.properties?.effort?.type, "string");
+    assert.ok(runTool?.inputSchema?.properties?.images);
+    assert.ok(runTool?.inputSchema?.properties?.project);
+    assert.ok(runTool?.inputSchema?.properties?.serviceTier);
 
     // unknown method -> JSON-RPC -32601
     const unknownMethod = await harness.rpc("nonexistent/method");

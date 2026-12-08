@@ -18,10 +18,13 @@ You are the single routing entrypoint for local OpenAI Codex workflows (`codex-b
 2. Read **only** the matched reference file (`references/<file>.md`) before executing MCP tools; do **not** scan or bulk-read the `references/` directory.
 3. Invoke `codex-bridge_runtime` MCP tools directly via `call_mcp_tool` (`ServerName: "codex-bridge_runtime"`, `ToolName: "<tool>"`, `Arguments: {...}`). All 11 tools are lazy-loaded; `PreToolUse` injects `conversationId` (and `transcriptPath` for `codex_transfer`) automatically.
 4. Respect the trigger policy: never proactively invoke `cancel`, `setup` (config mutations), or `transfer` unless the user explicitly asks.
-5. Forward any user-specified model or reasoning effort across supported workflows:
-   - Leave `model` and `effort` unset by default (inherits `~/.codex/config.toml`).
-   - When the user specifies a model (e.g. `--model gpt-5.4`, `gpt-5.4-mini`, or natural language like "用 gpt-5.4-mini"), pass the concrete model name verbatim as `model`.
-   - When the user specifies reasoning effort (`low`, `medium`, `high`, `xhigh`), pass it as `effort` (applies to `mode: "adversarial"` reviews and task/fork workflows; standard `review/start` ignores `effort`).
+5. Forward any user-specified project, model, reasoning effort, service tier, or image attachments across supported workflows:
+   - Leave `model`, `effort`, and `serviceTier` unset by default (inherits `~/.codex/config.toml`).
+   - When the user specifies a model (e.g. `--model gpt-6.2-sol`, or natural language like "用 gpt-6.2-sol"), pass the concrete model name verbatim as `model`.
+   - When the user specifies reasoning effort (e.g. `low`, `medium`, `high`, `xhigh`, `max`, `ultra`), pass it as `effort` (applies to `mode: "adversarial"` reviews and task/fork workflows; standard `review/start` ignores `effort`).
+   - When the user specifies a service tier (`--tier priority` / `default` / `flex`), pass it as `serviceTier`.
+   - When the user specifies a project by name (e.g. `--project sopper` or "在 sopper 项目里跑"), pass `project` directly (or `cwd` if an absolute path is known); if multiple projects match, confirm with `ask_question`.
+6. Sidecar console pill: only surface `[Codex 控制台](sidecar://codex-bridge/codex-console/)` once when the user asks to monitor progress or kicks off a long task and the sidecar is enabled (`sidecarEnabled: true`); do not repeat the pill on every turn.
 
 ## Intent Routing Table
 

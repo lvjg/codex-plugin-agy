@@ -23,6 +23,30 @@ const SERVER_INFO = {
 
 const SUPPORTED_PROTOCOL_VERSION = "2025-03-26";
 
+const EFFORT_SCHEMA = {
+  type: "string",
+  minLength: 1,
+  description:
+    "Optional reasoning effort override (e.g. 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'; inherits ~/.codex/config.toml when omitted)."
+};
+
+const SERVICE_TIER_SCHEMA = {
+  type: "string",
+  minLength: 1,
+  description: "Optional service tier override (e.g. 'priority', 'default', 'flex'; inherits ~/.codex/config.toml when omitted)."
+};
+
+const PROJECT_SCHEMA = {
+  type: "string",
+  description: "Optional project name or path resolved from active workspaces, codex-bridge history, and ~/.codex/config.toml when `cwd` is omitted."
+};
+
+const IMAGES_SCHEMA = {
+  type: "array",
+  items: { type: "string" },
+  description: "Optional local image file paths (.png/.jpg/.jpeg/.webp/.gif, <=20MB each) attached as native localImage inputs."
+};
+
 const TOOL_DEFINITIONS = [
   {
     name: "codex_review",
@@ -30,18 +54,21 @@ const TOOL_DEFINITIONS = [
       "Run a read-only local Codex code review (native standard review or structured adversarial audit) against working-tree changes or a branch diff.",
     inputSchema: {
       type: "object",
-      required: ["cwd"],
       properties: {
-        cwd: { type: "string", description: "Absolute path inside the target Git repository." },
+        cwd: { type: "string", description: "Absolute path inside the target Git repository (or pass `project`)." },
+        project: PROJECT_SCHEMA,
         mode: { type: "string", enum: ["standard", "adversarial"], default: "standard" },
         scope: { type: "string", enum: ["auto", "working-tree", "branch"], default: "auto" },
         baseRef: { type: "string", description: "Optional base branch/ref for branch scope reviews." },
         focus: { type: "string", description: "Custom review focus text (requires mode='adversarial')." },
         model: { type: "string" },
         effort: {
-          type: "string",
-          enum: ["low", "medium", "high", "xhigh"],
-          description: "Reasoning effort override (applies to mode='adversarial')."
+          ...EFFORT_SCHEMA,
+          description: "Reasoning effort override (applies to mode='adversarial'; standard review/start ignores effort)."
+        },
+        serviceTier: {
+          ...SERVICE_TIER_SCHEMA,
+          description: "Service tier override (applies to mode='adversarial')."
         },
         conversationId: { type: "string" }
       }
@@ -53,15 +80,18 @@ const TOOL_DEFINITIONS = [
       "Delegate a coding, debugging, or analysis task to local Codex and return the final structured outcome upon completion (persists thread for follow-up).",
     inputSchema: {
       type: "object",
-      required: ["cwd", "prompt"],
+      required: ["prompt"],
       properties: {
-        cwd: { type: "string", description: "Absolute working directory path." },
+        cwd: { type: "string", description: "Absolute working directory path (or pass `project`)." },
+        project: PROJECT_SCHEMA,
         prompt: { type: "string", description: "Clear task instructions and verification criteria." },
+        images: IMAGES_SCHEMA,
         sandbox: { type: "string", enum: ["read-only", "workspace-write"], default: "workspace-write" },
         threadId: { type: "string", description: "Resume an existing Codex thread ID." },
         resumeLast: { type: "boolean", default: false },
         model: { type: "string" },
-        effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        effort: EFFORT_SCHEMA,
+        serviceTier: SERVICE_TIER_SCHEMA,
         outputSchema: { type: "object", description: "Optional JSON Schema for structured final output." },
         worktree: { type: "string", enum: ["none", "create"], default: "none" },
         ephemeral: { type: "boolean", default: false },
@@ -75,16 +105,19 @@ const TOOL_DEFINITIONS = [
       "Start an asynchronous Codex task and immediately return jobId and threadId for concurrent orchestration, mid-flight steering, or approval handling.",
     inputSchema: {
       type: "object",
-      required: ["cwd", "prompt"],
+      required: ["prompt"],
       properties: {
-        cwd: { type: "string" },
+        cwd: { type: "string", description: "Absolute working directory path (or pass `project`)." },
+        project: PROJECT_SCHEMA,
         prompt: { type: "string" },
+        images: IMAGES_SCHEMA,
         sandbox: { type: "string", enum: ["read-only", "workspace-write"], default: "workspace-write" },
         approvalPolicy: { type: "string", enum: ["never", "on-request"], default: "never" },
         threadId: { type: "string" },
         resumeLast: { type: "boolean", default: false },
         model: { type: "string" },
-        effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        effort: EFFORT_SCHEMA,
+        serviceTier: SERVICE_TIER_SCHEMA,
         outputSchema: { type: "object" },
         worktree: { type: "string", enum: ["none", "create"], default: "none" },
         ephemeral: { type: "boolean", default: false },
@@ -95,12 +128,12 @@ const TOOL_DEFINITIONS = [
   {
     name: "codex_status",
     description:
-      "List active and recent Codex jobs in a workspace, or fetch the full result, changed files, and optional log tail for a specific jobId.",
+      "List active and recent Codex jobs in a workspace, or fetch the full result, changed files, progress timeline, token usage, and optional log tail for a specific jobId.",
     inputSchema: {
       type: "object",
-      required: ["cwd"],
       properties: {
-        cwd: { type: "string" },
+        cwd: { type: "string", description: "Absolute workspace path (or pass `project`)." },
+        project: PROJECT_SCHEMA,
         jobId: { type: "string", description: "When set, returns detailed results for this job." },
         conversationId: { type: "string" },
         includeCompleted: { type: "boolean", default: true },
@@ -120,6 +153,7 @@ const TOOL_DEFINITIONS = [
           type: "string",
           description: "Absolute workspace path (recommended so persisted jobs are located across restarts)."
         },
+        project: PROJECT_SCHEMA,
         jobIds: { type: "array", items: { type: "string" }, minItems: 1 },
         waitMode: { type: "string", enum: ["any", "all"], default: "any" },
         timeoutMs: { type: "integer", minimum: 100, maximum: 120000, default: 60000 }
@@ -151,6 +185,7 @@ const TOOL_DEFINITIONS = [
           type: "string",
           description: "Absolute workspace path (recommended when cancelling or cleaning up a persisted job)."
         },
+        project: PROJECT_SCHEMA,
         jobId: { type: "string" },
         threadId: { type: "string" },
         cleanupWorktree: { type: "boolean", default: false }
@@ -160,12 +195,12 @@ const TOOL_DEFINITIONS = [
   {
     name: "codex_setup",
     description:
-      "Inspect local Codex CLI availability, version, authentication status, and configure workspace stop-time review gate settings.",
+      "Inspect local Codex CLI availability, version, authentication status, live available models, real-time rate limits, known projects, Sidecar enablement, and configure workspace stop-time review gate settings.",
     inputSchema: {
       type: "object",
-      required: ["cwd"],
       properties: {
-        cwd: { type: "string" },
+        cwd: { type: "string", description: "Optional workspace path (required when toggling stop-gate settings unless `project` is passed)." },
+        project: PROJECT_SCHEMA,
         enableReviewGate: { type: "boolean" },
         disableReviewGate: { type: "boolean" },
         blockStopWhileJobsRunning: { type: "boolean" },
@@ -205,14 +240,17 @@ const TOOL_DEFINITIONS = [
       "Fork an existing Codex thread into a new branch thread via thread/fork to explore an alternative approach.",
     inputSchema: {
       type: "object",
-      required: ["cwd", "threadId"],
+      required: ["threadId"],
       properties: {
-        cwd: { type: "string" },
+        cwd: { type: "string", description: "Absolute workspace path (or pass `project`)." },
+        project: PROJECT_SCHEMA,
         threadId: { type: "string" },
         prompt: { type: "string", description: "Optional prompt to immediately start a turn on the forked thread." },
+        images: IMAGES_SCHEMA,
         sandbox: { type: "string", enum: ["read-only", "workspace-write"], default: "workspace-write" },
         model: { type: "string" },
-        effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        effort: EFFORT_SCHEMA,
+        serviceTier: SERVICE_TIER_SCHEMA,
         worktree: {
           type: "string",
           enum: ["none", "create"],
@@ -229,9 +267,9 @@ const TOOL_DEFINITIONS = [
       "Extract a bounded structured handoff from an Antigravity transcript.jsonl into a persisted Codex thread and return `codex resume <threadId>`. `transcriptPath` and `conversationId` are auto-injected by the PreToolUse hook when omitted.",
     inputSchema: {
       type: "object",
-      required: ["cwd"],
       properties: {
-        cwd: { type: "string" },
+        cwd: { type: "string", description: "Absolute workspace path (or pass `project`)." },
+        project: PROJECT_SCHEMA,
         transcriptPath: {
           type: "string",
           description: "Optional explicit path to an Antigravity transcript.jsonl (auto-injected by PreToolUse or resolved from conversationId when omitted)."

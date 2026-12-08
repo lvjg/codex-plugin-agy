@@ -1,0 +1,849 @@
+#!/usr/bin/env node
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+
+import { MuxAppServerClient } from "../../scripts/lib/app-server-mux.mjs";
+import {
+  getCodexAuthStatusFromClient,
+  getCodexAvailability,
+  getCodexModelsAndLimitsFromClient
+} from "../../scripts/lib/codex-env.mjs";
+import { enqueueControlCommand, waitForControlAck } from "../../scripts/lib/control-queue.mjs";
+import { listKnownProjects } from "../../scripts/lib/projects.mjs";
+import { isMainModule } from "../../scripts/lib/process.mjs";
+import {
+  getConfig,
+  getJob,
+  isJobActive,
+  listJobs,
+  normalizePersistedJob,
+  readLogTail,
+  setConfig,
+  upsertJob
+} from "../../scripts/lib/state-store.mjs";
+import { canonicalizePath, resolveWorkspaceRoot } from "../../scripts/lib/workspace.mjs";
+import { removeIsolatedWorktree } from "../../scripts/lib/worktree.mjs";
+
+const HTML_PATH = new URL("./index.html", import.meta.url);
+const MAX_DIFF_BYTES = 128 * 1024;
+const MAX_UNTRACKED_PREVIEW_BYTES = 16 * 1024;
+const PROBE_CACHE_TTL_MS = 60_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 3_500;
+
+function readHtml() {
+  return fs.readFileSync(HTML_PATH, "utf8");
+}
+
+function normalizeWorkspaceInput(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) {
+    return "";
+  }
+  if (s.startsWith("file://")) {
+    try {
+      s = decodeURIComponent(new URL(s).pathname);
+      if (process.platform === "win32" && /^\/[A-Za-z]:/.test(s)) {
+        s = s.slice(1);
+      }
+    } catch {
+      return "";
+    }
+  }
+  if (s.startsWith("~/") || s.startsWith("~\\")) {
+    s = path.join(os.homedir(), s.slice(2));
+  }
+  try {
+    const resolved = path.resolve(s);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+      return resolveWorkspaceRoot(resolved);
+    }
+  } catch {
+    // Ignore non-existent paths.
+  }
+  return "";
+}
+
+function readTomlDefaults(configPath = process.env.CODEX_CONFIG_PATH ?? path.join(os.homedir(), ".codex", "config.toml")) {
+  const defaults = { model: null, effort: null, serviceTier: null };
+  try {
+    const raw = fs.readFileSync(configPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("[")) {
+        break;
+      }
+      const mModel = trimmed.match(/^model\s*=\s*"([^"]+)"/);
+      if (mModel) defaults.model = mModel[1];
+      const mEff = trimmed.match(/^model_reasoning_effort\s*=\s*"([^"]+)"/);
+      if (mEff) defaults.effort = mEff[1];
+      const mTier = trimmed.match(/^service_tier\s*=\s*"([^"]+)"/);
+      if (mTier) defaults.serviceTier = mTier[1];
+    }
+  } catch {
+    // Config file may not exist yet.
+  }
+  return defaults;
+}
+
+function runGitSync(cwd, args, maxBuffer = 2 * 1024 * 1024) {
+  try {
+    const stdout = execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      timeout: 3500,
+      maxBuffer,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    return { ok: true, stdout: stdout || "" };
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: err?.stdout ? String(err.stdout) : "",
+      stderr: err?.stderr ? String(err.stderr) : ""
+    };
+  }
+}
+
+export function computeGitDiffSummary(targetDir) {
+  if (!targetDir || !fs.existsSync(targetDir)) {
+    return { ok: false, isGit: false, error: "Target directory not found.", summary: { files: 0, added: 0, deleted: 0 }, files: [] };
+  }
+
+  const check = runGitSync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
+  if (!check.ok || check.stdout.trim() !== "true") {
+    return { ok: true, isGit: false, summary: { files: 0, added: 0, deleted: 0 }, files: [], truncated: false };
+  }
+
+  const hasHead = runGitSync(targetDir, ["rev-parse", "--verify", "HEAD"]).ok;
+  const stRes = runGitSync(targetDir, ["status", "--porcelain=v1", "-uall"]);
+  const statusMap = new Map();
+  for (const rawLine of (stRes.stdout || "").split(/\r?\n/)) {
+    if (!rawLine || rawLine.length < 4) continue;
+    const xy = rawLine.slice(0, 2);
+    let filePath = rawLine.slice(3).trim();
+    if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").pop().trim();
+    if (filePath.startsWith('"') && filePath.endsWith('"')) {
+      try {
+        filePath = JSON.parse(filePath);
+      } catch {
+        // Keep raw path.
+      }
+    }
+    if (!filePath) continue;
+    if (xy === "??") statusMap.set(filePath, "?");
+    else if (xy.includes("D")) statusMap.set(filePath, "D");
+    else if (xy.includes("A")) statusMap.set(filePath, "A");
+    else if (xy.includes("R")) statusMap.set(filePath, "R");
+    else statusMap.set(filePath, "M");
+  }
+
+  const numRes = runGitSync(targetDir, hasHead ? ["diff", "HEAD", "--numstat"] : ["diff", "--numstat"]);
+  const statsMap = new Map();
+  for (const line of (numRes.stdout || "").split(/\r?\n/)) {
+    if (!line) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const binary = parts[0] === "-" && parts[1] === "-";
+    const added = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
+    const deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
+    const fp = parts.slice(2).join("\t");
+    statsMap.set(fp, { added, deleted, binary });
+  }
+
+  const diffRes = runGitSync(
+    targetDir,
+    hasHead ? ["diff", "HEAD", "--unified=3", "--no-color"] : ["diff", "--unified=3", "--no-color"],
+    4 * 1024 * 1024
+  );
+  const patchMap = new Map();
+  if (diffRes.stdout) {
+    for (const chunk of diffRes.stdout.split(/(?=^diff --git )/m)) {
+      if (!chunk.startsWith("diff --git ")) continue;
+      const firstLine = chunk.split(/\r?\n/, 1)[0] || "";
+      const match = firstLine.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      if (match?.[2]) {
+        patchMap.set(match[2], chunk.trimEnd());
+      }
+    }
+  }
+
+  const allPaths = [...new Set([...statusMap.keys(), ...statsMap.keys(), ...patchMap.keys()])];
+  const files = [];
+  let totalAdded = 0;
+  let totalDeleted = 0;
+  let usedBytes = 0;
+  let truncated = false;
+
+  for (const fp of allPaths) {
+    const status = statusMap.get(fp) || "M";
+    const stat = statsMap.get(fp) || { added: 0, deleted: 0, binary: false };
+    let added = stat.added;
+    let deleted = stat.deleted;
+    let patch = patchMap.get(fp) || "";
+    const binary = Boolean(stat.binary);
+
+    if (!patch && status === "?") {
+      try {
+        const abs = path.join(targetDir, fp);
+        const fstat = fs.statSync(abs);
+        if (fstat.isFile() && fstat.size <= MAX_UNTRACKED_PREVIEW_BYTES) {
+          const buf = fs.readFileSync(abs);
+          if (!buf.includes(0)) {
+            const lines = buf.toString("utf8").split(/\r?\n/);
+            added = lines.length;
+            deleted = 0;
+            patch = `@@ -0,0 +1,${lines.length} @@ (new file)\n${lines.map((l) => `+${l}`).join("\n")}`;
+          } else {
+            patch = "(binary new file)";
+          }
+        } else if (fstat.isFile()) {
+          patch = `(new file, ${Math.round(fstat.size / 1024)} KB, preview omitted)`;
+        }
+      } catch {
+        // Skip unreadable untracked file.
+      }
+    }
+
+    totalAdded += added;
+    totalDeleted += deleted;
+
+    let fileTruncated = false;
+    if (patch) {
+      const remaining = MAX_DIFF_BYTES - usedBytes;
+      if (remaining <= 0) {
+        patch = "";
+        fileTruncated = true;
+        truncated = true;
+      } else if (Buffer.byteLength(patch, "utf8") > remaining) {
+        patch = `${patch.slice(0, Math.max(512, Math.floor(remaining * 0.85)))}\n... (truncated)`;
+        fileTruncated = true;
+        truncated = true;
+        usedBytes = MAX_DIFF_BYTES;
+      } else {
+        usedBytes += Buffer.byteLength(patch, "utf8");
+      }
+    }
+
+    files.push({
+      path: fp,
+      status,
+      added,
+      deleted,
+      binary,
+      patch,
+      truncated: fileTruncated
+    });
+  }
+
+  return {
+    ok: true,
+    isGit: true,
+    targetDir,
+    summary: { files: files.length, added: totalAdded, deleted: totalDeleted },
+    files,
+    truncated
+  };
+}
+
+export function createConsoleApi(options = {}) {
+  const codexBin = options.codexBin ?? null;
+  const codexConfigPath = options.codexConfigPath ?? undefined;
+  const probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const probeEnv = options.env ?? process.env;
+
+  let probeCache = {
+    checkedAt: 0,
+    available: null,
+    binaryPath: null,
+    version: null,
+    auth: null,
+    models: null,
+    rateLimits: null
+  };
+  let inflightProbe = null;
+
+  async function probeCodex(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && probeCache.checkedAt > 0 && now - probeCache.checkedAt < PROBE_CACHE_TTL_MS) {
+      return probeCache;
+    }
+    if (inflightProbe) {
+      return inflightProbe;
+    }
+
+    inflightProbe = (async () => {
+      const availability = getCodexAvailability(os.homedir(), { codexBin, env: probeEnv });
+      if (!availability.available) {
+        probeCache = {
+          checkedAt: Date.now(),
+          available: false,
+          binaryPath: null,
+          version: null,
+          auth: { loggedIn: false, authMethod: null, provider: null, detail: availability.detail },
+          models: null,
+          rateLimits: null
+        };
+        return probeCache;
+      }
+
+      let client = null;
+      try {
+        client = await MuxAppServerClient.connect(os.homedir(), {
+          codexBin: availability.binaryPath,
+          env: probeEnv
+        });
+        const auth = await getCodexAuthStatusFromClient(client, os.homedir());
+        const extras = await getCodexModelsAndLimitsFromClient(client, { timeoutMs: probeTimeoutMs });
+        probeCache = {
+          checkedAt: Date.now(),
+          available: true,
+          binaryPath: availability.binaryPath,
+          version: availability.version,
+          auth,
+          models: extras.models ?? probeCache.models,
+          rateLimits: extras.rateLimits ?? probeCache.rateLimits
+        };
+      } catch (err) {
+        probeCache = {
+          checkedAt: Date.now(),
+          available: true,
+          binaryPath: availability.binaryPath,
+          version: availability.version,
+          auth: {
+            loggedIn: false,
+            authMethod: null,
+            provider: null,
+            detail: err instanceof Error ? err.message : String(err)
+          },
+          models: probeCache.models,
+          rateLimits: probeCache.rateLimits
+        };
+      } finally {
+        if (client) {
+          await client.close().catch(() => {});
+        }
+      }
+      return probeCache;
+    })().finally(() => {
+      inflightProbe = null;
+    });
+
+    return inflightProbe;
+  }
+
+  function resolveWorkspace(rawWorkspace, projects) {
+    const direct = normalizeWorkspaceInput(rawWorkspace);
+    if (direct) {
+      return direct;
+    }
+    if (projects.length > 0) {
+      return projects[0].path;
+    }
+    return "";
+  }
+
+  async function getStatus(params = {}) {
+    const requestedWs = normalizeWorkspaceInput(params.workspace);
+    const conversationId = typeof params.conversationId === "string" ? params.conversationId.trim() : "";
+    const projects = listKnownProjects({
+      workspacePaths: requestedWs ? [requestedWs] : [],
+      configPath: codexConfigPath
+    });
+    const workspaceRoot = resolveWorkspace(requestedWs, projects);
+    const defaults = readTomlDefaults(codexConfigPath);
+    const probed = await probeCodex(false);
+
+    if (probed.auth) {
+      if (!defaults.model && probed.auth.defaultModel) defaults.model = probed.auth.defaultModel;
+      if (!defaults.effort && probed.auth.defaultReasoningEffort) defaults.effort = probed.auth.defaultReasoningEffort;
+      if (!defaults.serviceTier && probed.auth.defaultServiceTier) defaults.serviceTier = probed.auth.defaultServiceTier;
+    }
+
+    if (!workspaceRoot) {
+      return {
+        now: Math.floor(Date.now() / 1000),
+        workspaceRoot: null,
+        workspaceName: null,
+        config: null,
+        defaults,
+        projects,
+        available: probed.available,
+        version: probed.version,
+        auth: probed.auth,
+        quota: probed.rateLimits,
+        jobs: [],
+        activeCount: 0,
+        sameWorkspaceActiveCount: 0,
+        otherConversationWriteConflict: false
+      };
+    }
+
+    const config = getConfig(workspaceRoot);
+    const nowMs = Date.now();
+    const rawJobs = listJobs(workspaceRoot).map((j) => normalizePersistedJob(j));
+    const jobs = rawJobs
+      .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
+      .map((j) => {
+        const startMs = j.startedAt ? Date.parse(j.startedAt) : nowMs;
+        const endMs = j.completedAt ? Date.parse(j.completedAt) : nowMs;
+        const elapsedMs =
+          typeof j.elapsedMs === "number" && Number.isFinite(j.elapsedMs) && j.completedAt
+            ? j.elapsedMs
+            : Math.max(0, endMs - startMs);
+        const worktreeExists = Boolean(j.worktreePath && fs.existsSync(j.worktreePath));
+        return {
+          ...j,
+          elapsedMs,
+          worktreeExists,
+          isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId)
+        };
+      });
+
+    const activeJobs = jobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
+    const sameWorkspaceActiveCount = activeJobs.length;
+    const otherConversationWriteConflict = Boolean(
+      conversationId &&
+        activeJobs.some(
+          (j) =>
+            j.conversationId &&
+            j.conversationId !== conversationId &&
+            j.kind === "task" &&
+            j.mode === "workspace-write" &&
+            !j.worktreePath
+        )
+    );
+
+    return {
+      now: Math.floor(nowMs / 1000),
+      workspaceRoot,
+      workspaceName: path.basename(workspaceRoot) || workspaceRoot,
+      config,
+      defaults,
+      projects,
+      available: probed.available,
+      version: probed.version,
+      auth: probed.auth,
+      quota: probed.rateLimits,
+      jobs,
+      activeCount: conversationId
+        ? activeJobs.filter((j) => j.conversationId === conversationId).length
+        : sameWorkspaceActiveCount,
+      sameWorkspaceActiveCount,
+      otherConversationWriteConflict
+    };
+  }
+
+  async function getOptions(params = {}) {
+    const force = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
+    const requestedWs = normalizeWorkspaceInput(params.workspace);
+    const projects = listKnownProjects({
+      workspacePaths: requestedWs ? [requestedWs] : [],
+      configPath: codexConfigPath
+    });
+    const probed = await probeCodex(force);
+    const defaults = readTomlDefaults(codexConfigPath);
+    if (probed.auth) {
+      if (!defaults.model && probed.auth.defaultModel) defaults.model = probed.auth.defaultModel;
+      if (!defaults.effort && probed.auth.defaultReasoningEffort) defaults.effort = probed.auth.defaultReasoningEffort;
+      if (!defaults.serviceTier && probed.auth.defaultServiceTier) defaults.serviceTier = probed.auth.defaultServiceTier;
+    }
+    return {
+      ok: true,
+      available: probed.available,
+      version: probed.version,
+      auth: probed.auth,
+      defaults,
+      models: probed.models ?? [],
+      projects
+    };
+  }
+
+  async function getQuota(params = {}) {
+    const force = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
+    const probed = await probeCodex(force);
+    return {
+      ok: Boolean(probed.rateLimits),
+      quota: probed.rateLimits,
+      auth: probed.auth
+    };
+  }
+
+  function getDiff(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    if (!workspaceRoot) {
+      return { ok: false, isGit: false, error: "Workspace path is required.", summary: { files: 0, added: 0, deleted: 0 }, files: [] };
+    }
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    if (jobId) {
+      const job = getJob(workspaceRoot, jobId);
+      if (job?.worktreePath && fs.existsSync(job.worktreePath)) {
+        return {
+          ...computeGitDiffSummary(job.worktreePath),
+          source: "worktree",
+          jobId,
+          branchName: job.branchName ?? null
+        };
+      }
+    }
+    return {
+      ...computeGitDiffSummary(workspaceRoot),
+      source: "workspace"
+    };
+  }
+
+  function getLog(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const lines = Math.max(10, Math.min(400, Number(params.lines) || 120));
+    if (!workspaceRoot || !jobId) {
+      return { ok: false, error: "Both `workspace` and `jobId` are required.", lines: [] };
+    }
+    const job = getJob(workspaceRoot, jobId);
+    if (!job?.logPath) {
+      return { ok: false, error: `Job not found: ${jobId}`, lines: [] };
+    }
+    return {
+      ok: true,
+      jobId,
+      logPath: job.logPath,
+      lines: readLogTail(job.logPath, lines)
+    };
+  }
+
+  async function stopJob(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    if (!workspaceRoot || !jobId) {
+      return { ok: false, statusCode: 400, error: "Both `workspace` and `jobId` are required." };
+    }
+    const raw = getJob(workspaceRoot, jobId);
+    if (!raw) {
+      return { ok: false, statusCode: 404, error: `Job not found: ${jobId}` };
+    }
+    const normalized = normalizePersistedJob(raw);
+    if (normalized.status === "stale") {
+      upsertJob(workspaceRoot, normalized);
+      return { ok: true, statusCode: 200, normalizedStale: true, job: normalized };
+    }
+    if (!isJobActive(raw)) {
+      return { ok: false, statusCode: 409, error: `Job ${jobId} is already ${normalized.status}.` };
+    }
+
+    const { id } = enqueueControlCommand({
+      action: "stop",
+      jobId,
+      ownerPid: raw.ownerPid ?? null,
+      payload: { cleanupWorktree: Boolean(params.cleanupWorktree) }
+    });
+    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
+    return {
+      ok: Boolean(ack.ok),
+      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
+      result: ack.result ?? null,
+      error: ack.error ?? null
+    };
+  }
+
+  async function steerJob(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const guidance = typeof params.guidance === "string" ? params.guidance.trim() : "";
+    if (!workspaceRoot || !jobId || !guidance) {
+      return { ok: false, statusCode: 400, error: "`workspace`, `jobId`, and `guidance` are required." };
+    }
+    const raw = getJob(workspaceRoot, jobId);
+    if (!raw) {
+      return { ok: false, statusCode: 404, error: `Job not found: ${jobId}` };
+    }
+    const normalized = normalizePersistedJob(raw);
+    if (normalized.status !== "running") {
+      return { ok: false, statusCode: 409, error: `Cannot steer job ${jobId} in status ${normalized.status}.` };
+    }
+
+    const { id } = enqueueControlCommand({
+      action: "steer",
+      jobId,
+      ownerPid: raw.ownerPid ?? null,
+      payload: { guidance }
+    });
+    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
+    return {
+      ok: Boolean(ack.ok),
+      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
+      result: ack.result ?? null,
+      error: ack.error ?? null
+    };
+  }
+
+  async function respondJob(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const requestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+    if (!workspaceRoot || !jobId || !requestId) {
+      return { ok: false, statusCode: 400, error: "`workspace`, `jobId`, and `requestId` are required." };
+    }
+    const raw = getJob(workspaceRoot, jobId);
+    if (!raw) {
+      return { ok: false, statusCode: 404, error: `Job not found: ${jobId}` };
+    }
+    const normalized = normalizePersistedJob(raw);
+    if (normalized.status !== "awaiting_input") {
+      return { ok: false, statusCode: 409, error: `Job ${jobId} is not awaiting input (status=${normalized.status}).` };
+    }
+
+    const { id } = enqueueControlCommand({
+      action: "respond",
+      jobId,
+      ownerPid: raw.ownerPid ?? null,
+      payload: {
+        requestId,
+        decision: params.decision,
+        answer: params.answer,
+        answers: params.answers,
+        result: params.result
+      }
+    });
+    const ack = await waitForControlAck(id, options.controlTimeoutMs ?? 4_000);
+    return {
+      ok: Boolean(ack.ok),
+      statusCode: ack.ok ? 200 : ack.timedOut ? 504 : 500,
+      result: ack.result ?? null,
+      error: ack.error ?? null
+    };
+  }
+
+  function cleanupWorktree(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    if (!workspaceRoot || !jobId) {
+      return { ok: false, statusCode: 400, error: "Both `workspace` and `jobId` are required." };
+    }
+    const raw = getJob(workspaceRoot, jobId);
+    if (!raw) {
+      return { ok: false, statusCode: 404, error: `Job not found: ${jobId}` };
+    }
+    const normalized = normalizePersistedJob(raw);
+    if (normalized.status === "running" || normalized.status === "awaiting_input") {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `Job ${jobId} is still active (${normalized.status}). Stop the job before cleaning its worktree.`
+      };
+    }
+    if (!normalized.worktreePath) {
+      return { ok: true, statusCode: 200, worktreeCleaned: false, detail: "No isolated worktree recorded." };
+    }
+    const removed = removeIsolatedWorktree(workspaceRoot, normalized.worktreePath, normalized.branchName);
+    if (removed.removed) {
+      upsertJob(workspaceRoot, {
+        ...normalized,
+        worktreePath: null,
+        branchName: null,
+        updatedAt: new Date().toISOString()
+      });
+    }
+    return {
+      ok: true,
+      statusCode: 200,
+      worktreeCleaned: removed.removed,
+      detail: removed.detail ?? null
+    };
+  }
+
+  function updateConfig(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    if (!workspaceRoot) {
+      return { ok: false, statusCode: 400, error: "`workspace` is required." };
+    }
+    const patch = {};
+    if (typeof params.stopReviewGate === "boolean") patch.stopReviewGate = params.stopReviewGate;
+    if (typeof params.blockStopWhileJobsRunning === "boolean") {
+      patch.blockStopWhileJobsRunning = params.blockStopWhileJobsRunning;
+    }
+    if (typeof params.strictStopGate === "boolean") patch.strictStopGate = params.strictStopGate;
+    if (Object.keys(patch).length === 0) {
+      return { ok: false, statusCode: 400, error: "No boolean config fields supplied." };
+    }
+    const config = setConfig(workspaceRoot, patch);
+    return { ok: true, statusCode: 200, workspaceRoot: canonicalizePath(workspaceRoot), config };
+  }
+
+  return {
+    getStatus,
+    getOptions,
+    getQuota,
+    getDiff,
+    getLog,
+    stopJob,
+    steerJob,
+    respondJob,
+    cleanupWorktree,
+    updateConfig
+  };
+}
+
+function extractSdkParams(req) {
+  const out = {};
+  if (req && typeof req === "object") {
+    if (req.query && typeof req.query === "object") {
+      Object.assign(out, req.query);
+    }
+    if (req.body && typeof req.body === "object") {
+      Object.assign(out, req.body);
+    } else if (typeof req.body === "string" && req.body.trim()) {
+      try {
+        Object.assign(out, JSON.parse(req.body));
+      } catch {
+        // Ignore malformed string body.
+      }
+    }
+    if (typeof req.url === "string" && req.url.includes("?")) {
+      try {
+        const u = new URL(req.url, "http://127.0.0.1");
+        for (const [k, v] of u.searchParams.entries()) {
+          if (out[k] === undefined) out[k] = v;
+        }
+      } catch {
+        // Ignore invalid URL.
+      }
+    }
+  }
+  return out;
+}
+
+function readHttpJsonBody(req, maxBytes = 64 * 1024) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size <= maxBytes) {
+        chunks.push(chunk);
+      }
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+async function start() {
+  const api = createConsoleApi();
+
+  if (
+    process.env.ANTIGRAVITY_LS_ADDRESS &&
+    process.env.ANTIGRAVITY_CSRF_TOKEN &&
+    process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+  ) {
+    const { SidecarApp } = await import("sidecar_sdk");
+    const app = new SidecarApp();
+    app.page("/", () => readHtml());
+    app.api("/api/status", async (req) => api.getStatus(extractSdkParams(req)), "GET");
+    app.api("/api/options", async (req) => api.getOptions(extractSdkParams(req)), "GET");
+    app.api("/api/quota", async (req) => api.getQuota(extractSdkParams(req)), "GET");
+    app.api("/api/diff", (req) => api.getDiff(extractSdkParams(req)), "GET");
+    app.api("/api/log", (req) => api.getLog(extractSdkParams(req)), "GET");
+    app.api("/api/stop", async (req) => api.stopJob(extractSdkParams(req)), "POST");
+    app.api("/api/steer", async (req) => api.steerJob(extractSdkParams(req)), "POST");
+    app.api("/api/respond", async (req) => api.respondJob(extractSdkParams(req)), "POST");
+    app.api("/api/worktree/cleanup", (req) => api.cleanupWorktree(extractSdkParams(req)), "POST");
+    app.api("/api/config", (req) => api.updateConfig(extractSdkParams(req)), "POST");
+    app.api("/healthz", () => ({ ok: true }), "GET");
+    await app.run();
+    return;
+  }
+
+  if (process.env.CODEX_CONSOLE_STANDALONE !== "1") {
+    process.stderr.write(
+      "[codex-console] Antigravity sidecar_sdk environment not detected. Refusing to start unauthenticated standalone HTTP server (set CODEX_CONSOLE_STANDALONE=1 for local debugging).\n"
+    );
+    process.exit(1);
+  }
+
+  const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || 18766);
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = u.pathname;
+    const query = Object.fromEntries(u.searchParams.entries());
+    const sendJson = (statusCode, payload) => {
+      res.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(payload));
+    };
+
+    try {
+      if (pathname === "/healthz") {
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("ok");
+        return;
+      }
+      if (pathname === "/api/status" && req.method === "GET") {
+        return sendJson(200, await api.getStatus(query));
+      }
+      if (pathname === "/api/options" && req.method === "GET") {
+        return sendJson(200, await api.getOptions(query));
+      }
+      if (pathname === "/api/quota" && req.method === "GET") {
+        return sendJson(200, await api.getQuota(query));
+      }
+      if (pathname === "/api/diff" && req.method === "GET") {
+        return sendJson(200, api.getDiff(query));
+      }
+      if (pathname === "/api/log" && req.method === "GET") {
+        return sendJson(200, api.getLog(query));
+      }
+      if (req.method === "POST" && pathname.startsWith("/api/")) {
+        const body = { ...query, ...(await readHttpJsonBody(req)) };
+        if (pathname === "/api/stop") {
+          const out = await api.stopJob(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/steer") {
+          const out = await api.steerJob(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/respond") {
+          const out = await api.respondJob(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/worktree/cleanup") {
+          const out = api.cleanupWorktree(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/config") {
+          const out = api.updateConfig(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(readHtml());
+    } catch (err) {
+      sendJson(500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  server.listen(port, "127.0.0.1", () => {
+    process.stdout.write(`[codex-console] Standalone server listening on http://127.0.0.1:${port}\n`);
+  });
+}
+
+if (isMainModule(import.meta.url)) {
+  start().catch((err) => {
+    process.stderr.write(`[codex-console] Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
+}

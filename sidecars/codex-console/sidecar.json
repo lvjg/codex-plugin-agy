@@ -1,0 +1,17 @@
+{
+  "display_name": "Codex 控制台",
+  "description": "实时监控 Codex 任务进度、结构化步骤时间线、Token 与账户剩余额度、着色 Git Diff，并支持运行中 Steer 纠偏、停止与审批。",
+  "command": "node",
+  "args": ["server.mjs"],
+  "restart_policy": "on-failure",
+  "has_web_ui": true,
+  "ui_config": {
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "Codex 控制台"
+      }
+    ]
+  }
+}

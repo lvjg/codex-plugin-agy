@@ -74,8 +74,65 @@ function handleRequest(msg) {
         config: {
           model_provider: process.env.FAKE_CODEX_OMIT_PROVIDER === "1" ? null : "openai",
           model: "gpt-5.4",
-          model_reasoning_effort: "medium"
+          model_reasoning_effort: "medium",
+          service_tier: "priority"
         }
+      });
+      return;
+
+    case "model/list":
+      if (process.env.FAKE_CODEX_NO_MODELS === "1") {
+        sendError(id, -32601, "Method not found: model/list");
+        return;
+      }
+      if (process.env.FAKE_CODEX_SLOW_SETUP_RPC === "1") {
+        return; // Intentionally never respond to test timeout degradation.
+      }
+      sendResult(id, {
+        data: [
+          {
+            id: "gpt-6.2-sol",
+            model: "gpt-6.2-sol",
+            displayName: "GPT-6.2-Sol",
+            defaultReasoningEffort: "low",
+            supportedReasoningEfforts: [
+              { reasoningEffort: "low" },
+              { reasoningEffort: "medium" },
+              { reasoningEffort: "high" },
+              { reasoningEffort: "xhigh" },
+              { reasoningEffort: "max" },
+              { reasoningEffort: "ultra" }
+            ]
+          },
+          {
+            id: "gpt-6.1-terra",
+            model: "gpt-6.1-terra",
+            displayName: "GPT-6.1 Terra",
+            defaultReasoningEffort: "medium",
+            supportedReasoningEfforts: ["low", "medium", "high"]
+          }
+        ]
+      });
+      return;
+
+    case "account/rateLimits/read":
+      if (process.env.FAKE_CODEX_NO_RATE_LIMITS === "1") {
+        sendError(id, -32601, "Method not found: account/rateLimits/read");
+        return;
+      }
+      if (process.env.FAKE_CODEX_SLOW_SETUP_RPC === "1") {
+        return; // Intentionally never respond to test timeout degradation.
+      }
+      sendResult(id, {
+        ordinaryUsageAllowed: true,
+        rateLimits: {
+          planType: "prolite",
+          spendControlReached: false,
+          primary: { usedPercent: 12, windowDurationMins: 10080, resetsAt: 1796892629 },
+          secondary: { usedPercent: 5, windowDurationMins: 300, resetsAt: 1796800000 },
+          credits: { hasCredits: true, unlimited: false, balance: "1234.50" }
+        },
+        rateLimitResetCredits: { availableCount: 2 }
       });
       return;
 
@@ -426,12 +483,17 @@ function handleRequest(msg) {
 
         if (prompt.includes("[ECHO_PARAMS]")) {
           const t = threads.get(threadId) ?? {};
+          const images = (params.input ?? [])
+            .filter((item) => item?.type === "localImage")
+            .map((item) => item.path);
           answer = JSON.stringify({
             threadModel: t.model ?? null,
             resumedModel: t.resumedModel ?? null,
             forkModel: t.forkModel ?? null,
             turnModel: params.model ?? null,
             turnEffort: params.effort ?? null,
+            turnServiceTier: params.serviceTier ?? null,
+            images,
             hasOutputSchema: Boolean(params.outputSchema)
           });
         } else if (prompt.includes("[INVALID_JSON]")) {
@@ -449,6 +511,31 @@ function handleRequest(msg) {
         } else if (process.env.FAKE_CODEX_STOP_VERDICT === "ALLOW" || prompt.includes("[STOP_ALLOW]")) {
           answer = "ALLOW: Changes look safe.";
         }
+
+        send({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId,
+            turnId,
+            tokenUsage: {
+              total: {
+                inputTokens: 1200,
+                cachedInputTokens: 400,
+                outputTokens: 300,
+                reasoningOutputTokens: 120,
+                totalTokens: 1500
+              },
+              last: {
+                inputTokens: 1200,
+                cachedInputTokens: 400,
+                outputTokens: 300,
+                reasoningOutputTokens: 120,
+                totalTokens: 1500
+              },
+              modelContextWindow: 258400
+            }
+          }
+        });
 
         send({
           method: "item/completed",

@@ -56,7 +56,138 @@ export function registerThread(state, threadId, options = {}) {
   }
 }
 
-function emitProgress(state, message, phase = null) {
+const MAX_RECENT_EVENTS = 30;
+
+function pushRecentEvent(state, event) {
+  if (!state || !event || !event.summary) {
+    return;
+  }
+  const entry = {
+    id: event.id ?? null,
+    at: new Date().toISOString(),
+    type: event.type ?? "info",
+    summary: shorten(event.summary, 140),
+    status: event.status ?? "info",
+    phase: event.phase ?? state.phase ?? null
+  };
+  if (entry.id) {
+    const existingIdx = state.recentEvents.findIndex((e) => e.id && e.id === entry.id);
+    if (existingIdx !== -1) {
+      state.recentEvents[existingIdx] = entry;
+      return;
+    }
+  }
+  state.recentEvents.push(entry);
+  if (state.recentEvents.length > MAX_RECENT_EVENTS) {
+    state.recentEvents.splice(0, state.recentEvents.length - MAX_RECENT_EVENTS);
+  }
+}
+
+function buildItemEvent(item, lifecycle) {
+  if (!item || typeof item !== "object") {
+    return null;
+  }
+  const id = typeof item.id === "string" && item.id ? item.id : null;
+  switch (item.type) {
+    case "commandExecution": {
+      const cmd = shorten(item.command, 110);
+      if (lifecycle === "started") {
+        return { id, type: "command", summary: cmd || "Running command", status: "running" };
+      }
+      const exitCode = item.exitCode ?? "?";
+      const ok = item.exitCode === 0 || item.status === "completed";
+      return {
+        id,
+        type: "command",
+        summary: `${cmd || "Command"} (exit ${exitCode})`,
+        status: ok ? "completed" : "failed"
+      };
+    }
+    case "fileChange": {
+      const paths = (item.changes ?? []).map((c) => c?.path).filter(Boolean);
+      const preview =
+        paths.length === 0
+          ? `${(item.changes ?? []).length} file(s)`
+          : paths.length <= 3
+            ? paths.join(", ")
+            : `${paths.slice(0, 2).join(", ")} (+${paths.length - 2} more)`;
+      return {
+        id,
+        type: "file_change",
+        summary: preview,
+        status: lifecycle === "started" ? "running" : item.status === "failed" ? "failed" : "completed"
+      };
+    }
+    case "mcpToolCall":
+      return {
+        id,
+        type: "mcp_tool",
+        summary: `${item.server}/${item.tool}`,
+        status: lifecycle === "started" ? "running" : item.status === "failed" ? "failed" : "completed"
+      };
+    case "dynamicToolCall":
+      return {
+        id,
+        type: "tool",
+        summary: String(item.tool ?? "tool"),
+        status: lifecycle === "started" ? "running" : item.status === "failed" ? "failed" : "completed"
+      };
+    case "webSearch":
+      return {
+        id,
+        type: "search",
+        summary: shorten(item.query, 100) || "Web search",
+        status: lifecycle === "started" ? "running" : "completed"
+      };
+    case "enteredReviewMode":
+      return {
+        id,
+        type: "review",
+        summary: `Review started (${shorten(item.review, 72) || "standard"})`,
+        status: "running"
+      };
+    case "exitedReviewMode":
+      return {
+        id: id ? `${id}:done` : null,
+        type: "review",
+        summary: "Review completed",
+        status: "completed"
+      };
+    case "agentMessage":
+      if (lifecycle === "completed" && item.text) {
+        return {
+          id,
+          type: "message",
+          summary: shorten(item.text, 110),
+          status: "completed"
+        };
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+function normalizeTokenUsage(raw) {
+  const total = raw?.total && typeof raw.total === "object" ? raw.total : null;
+  if (!total) {
+    return null;
+  }
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const ctx = raw.modelContextWindow != null && Number.isFinite(Number(raw.modelContextWindow))
+    ? Number(raw.modelContextWindow)
+    : null;
+  return {
+    inputTokens: num(total.inputTokens),
+    cachedInputTokens: num(total.cachedInputTokens),
+    outputTokens: num(total.outputTokens),
+    reasoningOutputTokens: num(total.reasoningOutputTokens),
+    totalTokens: num(total.totalTokens),
+    modelContextWindow: ctx
+  };
+}
+
+function emitProgress(state, message, phase = null, event = null) {
   if (!message) {
     return;
   }
@@ -64,7 +195,10 @@ function emitProgress(state, message, phase = null) {
     state.phase = phase;
   }
   state.lastEvent = message;
-  state.onProgress?.({ message, phase: state.phase });
+  if (event) {
+    pushRecentEvent(state, { ...event, phase: state.phase });
+  }
+  state.onProgress?.({ message, phase: state.phase, recentEvents: state.recentEvents, tokenUsage: state.tokenUsage });
 }
 
 function describeStartedItem(state, item) {
@@ -241,6 +375,8 @@ export function createTurnCaptureState(threadId, options = {}) {
     reviewText: "",
     error: null,
     fileChanges: [],
+    recentEvents: [],
+    tokenUsage: null,
     onProgress: options.onProgress ?? null,
     onThreadRegistered: options.onThreadRegistered ?? null
   };
@@ -334,8 +470,11 @@ export function applyTurnNotification(state, message) {
     case "item/started": {
       recordItem(state, message.params?.item, "started", msgThreadId);
       const update = describeStartedItem(state, message.params?.item);
+      const itemEvent = buildItemEvent(message.params?.item, "started");
       if (update) {
-        emitProgress(state, update.message, update.phase);
+        emitProgress(state, update.message, update.phase, itemEvent);
+      } else if (itemEvent) {
+        pushRecentEvent(state, itemEvent);
       }
       break;
     }
@@ -343,8 +482,27 @@ export function applyTurnNotification(state, message) {
     case "item/completed": {
       recordItem(state, message.params?.item, "completed", msgThreadId);
       const update = describeCompletedItem(state, message.params?.item);
+      const itemEvent = buildItemEvent(message.params?.item, "completed");
       if (update) {
-        emitProgress(state, update.message, update.phase);
+        emitProgress(state, update.message, update.phase, itemEvent);
+      } else if (itemEvent) {
+        pushRecentEvent(state, itemEvent);
+      }
+      break;
+    }
+
+    case "thread/tokenUsage/updated": {
+      if (!msgThreadId || msgThreadId === state.threadId || msgThreadId === state.rootThreadId) {
+        const usage = normalizeTokenUsage(message.params?.tokenUsage);
+        if (usage) {
+          state.tokenUsage = usage;
+          state.onProgress?.({
+            message: null,
+            phase: state.phase,
+            recentEvents: state.recentEvents,
+            tokenUsage: state.tokenUsage
+          });
+        }
       }
       break;
     }
@@ -353,7 +511,11 @@ export function applyTurnNotification(state, message) {
       const errorObj = message.params?.error ?? { message: "Unknown Codex app-server error." };
       const errorSummary = errorObj.message ?? JSON.stringify(errorObj);
       if (message.params?.willRetry === true) {
-        emitProgress(state, `Retrying after transient error: ${errorSummary}`, state.phase);
+        emitProgress(state, `Retrying after transient error: ${errorSummary}`, state.phase, {
+          type: "error",
+          summary: `Retrying: ${errorSummary}`,
+          status: "retrying"
+        });
         break;
       }
       if (msgThreadId && msgThreadId !== state.threadId && msgThreadId !== state.rootThreadId) {
@@ -362,7 +524,11 @@ export function applyTurnNotification(state, message) {
         break;
       }
       state.error = errorObj;
-      emitProgress(state, `Codex error: ${errorSummary}`, "failed");
+      emitProgress(state, `Codex error: ${errorSummary}`, "failed", {
+        type: "error",
+        summary: errorSummary,
+        status: "failed"
+      });
       break;
     }
 

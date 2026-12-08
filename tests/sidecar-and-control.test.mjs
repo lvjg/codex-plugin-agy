@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
+import { runCommand } from "../scripts/lib/process.mjs";
+import { getPluginDataRoot, upsertJob } from "../scripts/lib/state-store.mjs";
+import { createConsoleApi } from "../sidecars/codex-console/server.mjs";
+import { createTempGitRepo, getDeadPid, withTempPluginData } from "./test-helpers.mjs";
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.resolve(TEST_DIR, "..");
+const FAKE_CODEX = path.join(TEST_DIR, "fake-codex.mjs");
+const SIDECAR_SERVER = path.join(PLUGIN_ROOT, "sidecars", "codex-console", "server.mjs");
+
+test("Phase 2: Sidecar control queue performs zero-token steer, respond, and stop against live CodexJobManager", async () => {
+  const repo = createTempGitRepo("codex-p2-ctrl-", { name: "app.js", content: "export const v = 1;\n" });
+  const envData = withTempPluginData("codex-p2-ctrl-data-");
+
+  const manager = new CodexJobManager({
+    pluginRoot: PLUGIN_ROOT,
+    codexBin: FAKE_CODEX
+  });
+  const api = createConsoleApi({ codexBin: FAKE_CODEX, controlTimeoutMs: 4_000 });
+
+  try {
+    // 1. Live steer via Sidecar -> control-queue -> CodexJobManager.steerJob
+    const steerStarted = await manager.startTask({
+      cwd: repo,
+      prompt: "[WAIT_FOR_STEER] inspect module",
+      conversationId: "conv-a"
+    });
+    const steerRes = await api.steerJob({
+      workspace: repo,
+      jobId: steerStarted.jobId,
+      guidance: "focus on tests/auth.test.mjs only"
+    });
+    assert.equal(steerRes.ok, true);
+    const waitedSteer = await manager.waitForJobs({
+      cwd: repo,
+      jobIds: [steerStarted.jobId],
+      waitMode: "all",
+      timeoutMs: 5_000
+    });
+    assert.equal(waitedSteer.completed[0].status, "completed");
+    assert.match(waitedSteer.completed[0].finalMessage, /focus on tests\/auth\.test\.mjs only/);
+
+    // 2. Live approval respond via Sidecar -> control-queue -> CodexJobManager.respondToJob
+    const approvalStarted = await manager.startTask({
+      cwd: repo,
+      prompt: "[APPROVAL] run command",
+      approvalPolicy: "on-request",
+      conversationId: "conv-a"
+    });
+    const waitingApproval = await manager.waitForJobs({
+      cwd: repo,
+      jobIds: [approvalStarted.jobId],
+      waitMode: "any",
+      timeoutMs: 5_000
+    });
+    assert.equal(waitingApproval.awaitingInput.length, 1);
+    const reqId = waitingApproval.awaitingInput[0].pendingRequest.requestId;
+
+    const respondRes = await api.respondJob({
+      workspace: repo,
+      jobId: approvalStarted.jobId,
+      requestId: reqId,
+      decision: "accept"
+    });
+    assert.equal(respondRes.ok, true);
+    const afterApprove = await manager.waitForJobs({
+      cwd: repo,
+      jobIds: [approvalStarted.jobId],
+      waitMode: "all",
+      timeoutMs: 5_000
+    });
+    assert.equal(afterApprove.completed[0].status, "completed");
+    assert.match(afterApprove.completed[0].finalMessage, /APPROVED:accept/);
+
+    // 3. Live stop + concurrent-write conflict detection from another conversation
+    const longTask = await manager.startTask({
+      cwd: repo,
+      prompt: "[SLOW:3000] edit workspace files",
+      sandbox: "workspace-write",
+      conversationId: "conv-other"
+    });
+
+    const statusFromA = await api.getStatus({ workspace: repo, conversationId: "conv-a" });
+    assert.equal(statusFromA.sameWorkspaceActiveCount, 1);
+    assert.equal(statusFromA.otherConversationWriteConflict, true);
+
+    const stopRes = await api.stopJob({ workspace: repo, jobId: longTask.jobId });
+    assert.equal(stopRes.ok, true);
+    const afterStop = await manager.waitForJobs({
+      cwd: repo,
+      jobIds: [longTask.jobId],
+      waitMode: "all",
+      timeoutMs: 5_000
+    });
+    assert.equal(afterStop.completed[0].status, "cancelled");
+  } finally {
+    await manager.close();
+    fs.rmSync(repo, { recursive: true, force: true });
+    envData.restore();
+  }
+});
+
+test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cleanup, options/quota/config, and auth gate", async () => {
+  const repo = createTempGitRepo("codex-p2-api-", { name: "index.js", content: "export const n = 1;\n" });
+  const envData = withTempPluginData("codex-p2-api-data-");
+
+  const manager = new CodexJobManager({
+    pluginRoot: PLUGIN_ROOT,
+    codexBin: FAKE_CODEX
+  });
+  const api = createConsoleApi({ codexBin: FAKE_CODEX });
+
+  try {
+    // 1. Dead-PID stale normalization in Sidecar
+    const deadPid = getDeadPid();
+    upsertJob(repo, {
+      jobId: "task-zombie",
+      kind: "task",
+      mode: "workspace-write",
+      status: "running",
+      ownerPid: deadPid,
+      workspaceRoot: repo,
+      cwd: repo,
+      conversationId: "conv-1",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+
+    const status = await api.getStatus({ workspace: repo, conversationId: "conv-1" });
+    const zombie = status.jobs.find((j) => j.jobId === "task-zombie");
+    assert.equal(zombie.status, "stale");
+    assert.equal(status.sameWorkspaceActiveCount, 0);
+
+    const stopZombie = await api.stopJob({ workspace: repo, jobId: "task-zombie" });
+    assert.equal(stopZombie.ok, true);
+    assert.equal(stopZombie.normalizedStale, true);
+
+    // 2. Worktree diff + cleanup closure
+    const wtTask = await manager.runTask({
+      cwd: repo,
+      prompt: "worktree check",
+      worktree: "create",
+      conversationId: "conv-1"
+    });
+    assert.equal(wtTask.status, "completed");
+    assert.ok(wtTask.worktreePath && fs.existsSync(wtTask.worktreePath));
+    fs.writeFileSync(path.join(wtTask.worktreePath, "index.js"), "export const n = 2;\n", "utf8");
+    fs.writeFileSync(path.join(wtTask.worktreePath, "added.txt"), "hello worktree\n", "utf8");
+
+    const wtDiff = api.getDiff({ workspace: repo, jobId: wtTask.jobId });
+    assert.equal(wtDiff.ok, true);
+    assert.equal(wtDiff.source, "worktree");
+    assert.equal(wtDiff.isGit, true);
+    assert.ok(wtDiff.files.some((f) => f.path === "index.js" && f.status === "M"));
+    assert.ok(wtDiff.files.some((f) => f.path === "added.txt" && f.status === "?"));
+
+    const cleaned = api.cleanupWorktree({ workspace: repo, jobId: wtTask.jobId });
+    assert.equal(cleaned.ok, true);
+    assert.equal(cleaned.worktreeCleaned, true);
+    assert.equal(fs.existsSync(wtTask.worktreePath), false);
+
+    // 3. Options, Quota, Log, and Config endpoints
+    const opts = await api.getOptions({ workspace: repo, refresh: true });
+    assert.equal(opts.ok, true);
+    assert.equal(opts.models.length, 2);
+
+    const quota = await api.getQuota({ refresh: true });
+    assert.equal(quota.ok, true);
+    assert.equal(quota.quota.primary.remainingPercent, 88);
+
+    const logRes = api.getLog({ workspace: repo, jobId: wtTask.jobId, lines: 50 });
+    assert.equal(logRes.ok, true);
+    assert.ok(logRes.lines.length > 0);
+
+    const cfgRes = api.updateConfig({ workspace: repo, stopReviewGate: true });
+    assert.equal(cfgRes.ok, true);
+    assert.equal(cfgRes.config.stopReviewGate, true);
+
+    // 4. Sidecar refuses unauthenticated standalone startup without CODEX_CONSOLE_STANDALONE=1
+    const unauth = runCommand(process.execPath, [SIDECAR_SERVER], {
+      cwd: PLUGIN_ROOT,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME }
+    });
+    assert.notEqual(unauth.status, 0);
+    assert.match(unauth.stderr, /Refusing to start unauthenticated standalone HTTP server/);
+
+    // 5. getPluginDataRoot derives plugin_data from ANTIGRAVITY_EXECUTABLE_DATA_DIR when PLUGIN_DATA is unset
+    const prevPluginData = process.env.PLUGIN_DATA;
+    const prevExecDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    try {
+      delete process.env.PLUGIN_DATA;
+      process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = "/tmp/fake-agy/sidecar_data/codex-bridge/codex-console/data";
+      assert.equal(getPluginDataRoot(), path.resolve("/tmp/fake-agy/plugin_data/codex-bridge"));
+    } finally {
+      if (prevPluginData === undefined) delete process.env.PLUGIN_DATA;
+      else process.env.PLUGIN_DATA = prevPluginData;
+      if (prevExecDir === undefined) delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+      else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prevExecDir;
+    }
+  } finally {
+    await manager.close();
+    fs.rmSync(repo, { recursive: true, force: true });
+    envData.restore();
+  }
+});

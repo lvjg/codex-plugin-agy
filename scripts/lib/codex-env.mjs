@@ -62,14 +62,25 @@ function collectCandidatePaths() {
     "/usr/local/bin",
     path.join(home, ".local", "bin"),
     path.join(home, ".npm-global", "bin"),
+    path.join(home, ".codex", "packages", "standalone", "current", "bin"),
     path.join(home, ".volta", "bin"),
     path.join(home, ".bun", "bin"),
     path.join(home, ".cargo", "bin"),
-    "/Applications/Codex.app/Contents/Resources"
+    "/Applications/Codex.app/Contents/Resources",
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"
   ];
 
   for (const dir of commonDirs) {
     candidates.push(path.join(dir, exe));
+  }
+
+  if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
+    }
+    if (process.env.APPDATA) {
+      candidates.push(path.join(process.env.APPDATA, "npm", "codex.cmd"));
+    }
   }
 
   // Probe latest nvm node version if present.
@@ -158,6 +169,10 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
     typeof config?.model_reasoning_effort === "string" && config.model_reasoning_effort.trim()
       ? config.model_reasoning_effort.trim()
       : null;
+  const defaultServiceTier =
+    typeof config?.service_tier === "string" && config.service_tier.trim()
+      ? config.service_tier.trim()
+      : null;
   const providerLabel = BUILTIN_PROVIDER_LABELS.get(providerId) ?? providerId ?? "The active provider";
   const result = (loggedIn, authMethod, detail, provider = providerId) => ({
     loggedIn,
@@ -165,6 +180,7 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
     provider,
     defaultModel,
     defaultReasoningEffort,
+    defaultServiceTier,
     detail
   });
 
@@ -187,6 +203,130 @@ export function buildAppServerAuthStatus(accountResponse, configResponse) {
   return result(false, null, `${providerLabel} requires authentication; run \`codex login\`.`);
 }
 
+export function normalizeModelList(response) {
+  const items = Array.isArray(response?.data)
+    ? response.data
+    : Array.isArray(response?.models)
+      ? response.models
+      : [];
+  const result = [];
+  for (const item of items) {
+    const id = typeof item?.id === "string" && item.id.trim()
+      ? item.id.trim()
+      : typeof item?.model === "string" && item.model.trim()
+        ? item.model.trim()
+        : null;
+    if (!id) {
+      continue;
+    }
+    const efforts = Array.isArray(item.supportedReasoningEfforts)
+      ? item.supportedReasoningEfforts
+          .map((e) => (typeof e === "string" ? e : e?.reasoningEffort))
+          .filter((e) => typeof e === "string" && e.trim())
+      : [];
+    result.push({
+      id,
+      displayName: typeof item.displayName === "string" && item.displayName.trim() ? item.displayName.trim() : id,
+      defaultReasoningEffort:
+        typeof item.defaultReasoningEffort === "string" && item.defaultReasoningEffort.trim()
+          ? item.defaultReasoningEffort.trim()
+          : null,
+      supportedReasoningEfforts: [...new Set(efforts)]
+    });
+  }
+  return result;
+}
+
+function normalizeRateWindow(rawWindow) {
+  if (!rawWindow || typeof rawWindow !== "object") {
+    return null;
+  }
+  const usedPercent = Number(rawWindow.usedPercent ?? rawWindow.used_percent);
+  if (!Number.isFinite(usedPercent)) {
+    return null;
+  }
+  const clampedUsed = Math.max(0, Math.min(100, Math.round(usedPercent)));
+  const windowDurationMins = Number(rawWindow.windowDurationMins ?? rawWindow.window_duration_mins);
+  const resetsAt = Number(rawWindow.resetsAt ?? rawWindow.resets_at);
+  return {
+    usedPercent: clampedUsed,
+    remainingPercent: Math.max(0, 100 - clampedUsed),
+    windowDurationMins: Number.isFinite(windowDurationMins) ? windowDurationMins : null,
+    resetsAt: Number.isFinite(resetsAt) ? resetsAt : null
+  };
+}
+
+export function normalizeRateLimits(response) {
+  if (!response || typeof response !== "object") {
+    return null;
+  }
+  const bucket =
+    response.rateLimits && typeof response.rateLimits === "object"
+      ? response.rateLimits
+      : response.rate_limits && typeof response.rate_limits === "object"
+        ? response.rate_limits
+        : response;
+  const primary = normalizeRateWindow(bucket.primary);
+  const secondary = normalizeRateWindow(bucket.secondary);
+  const rawCredits = bucket.credits && typeof bucket.credits === "object" ? bucket.credits : null;
+  const credits = rawCredits
+    ? {
+        hasCredits: Boolean(rawCredits.hasCredits),
+        unlimited: Boolean(rawCredits.unlimited),
+        balance: rawCredits.balance != null ? String(rawCredits.balance) : null
+      }
+    : null;
+  const resetCreditsAvailable = Number(response.rateLimitResetCredits?.availableCount);
+
+  if (!primary && !secondary && !credits && !bucket.planType) {
+    return null;
+  }
+
+  return {
+    planType: typeof bucket.planType === "string" ? bucket.planType : null,
+    ordinaryUsageAllowed:
+      typeof response.ordinaryUsageAllowed === "boolean" ? response.ordinaryUsageAllowed : null,
+    spendControlReached:
+      typeof bucket.spendControlReached === "boolean" ? bucket.spendControlReached : null,
+    primary,
+    secondary,
+    credits,
+    resetCreditsAvailable: Number.isFinite(resetCreditsAvailable) ? resetCreditsAvailable : 0
+  };
+}
+
+function withTimeout(promise, timeoutMs) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms`)), timeoutMs);
+      timer.unref?.();
+    })
+  ]).finally(() => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  });
+}
+
+export async function getCodexModelsAndLimitsFromClient(client, options = {}) {
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 3_000;
+  const [modelsRes, limitsRes] = await Promise.allSettled([
+    withTimeout(client.request("model/list", {}), timeoutMs),
+    withTimeout(client.request("account/rateLimits/read", {}), timeoutMs)
+  ]);
+
+  const models = modelsRes.status === "fulfilled" ? normalizeModelList(modelsRes.value) : null;
+  const rateLimits = limitsRes.status === "fulfilled" ? normalizeRateLimits(limitsRes.value) : null;
+  return {
+    models,
+    rateLimits,
+    modelsError: modelsRes.status === "rejected" ? String(modelsRes.reason?.message ?? modelsRes.reason) : null,
+    rateLimitsError: limitsRes.status === "rejected" ? String(limitsRes.reason?.message ?? limitsRes.reason) : null
+  };
+}
+
 export async function getCodexAuthStatusFromClient(client, cwd) {
   try {
     const accountResponse = await client.request("account/read", { refreshToken: false });
@@ -197,6 +337,9 @@ export async function getCodexAuthStatusFromClient(client, cwd) {
       loggedIn: false,
       authMethod: null,
       provider: null,
+      defaultModel: null,
+      defaultReasoningEffort: null,
+      defaultServiceTier: null,
       detail: error instanceof Error ? error.message : String(error)
     };
   }
