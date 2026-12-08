@@ -14,6 +14,21 @@ const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 10_000;
 const CORRUPT_LOCK_GRACE_MS = 2_000;
 const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+const PARSED_STATE_CACHE = new Map(); // stateFile -> { mtimeMs, size, parsed }
+
+function readCachedStateJson(stateFile) {
+  const stat = fs.statSync(stateFile);
+  const hit = PARSED_STATE_CACHE.get(stateFile);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    return { parsed: hit.parsed, stat };
+  }
+  const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  if (PARSED_STATE_CACHE.size > 200) {
+    PARSED_STATE_CACHE.clear();
+  }
+  PARSED_STATE_CACHE.set(stateFile, { mtimeMs: stat.mtimeMs, size: stat.size, parsed });
+  return { parsed, stat };
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -120,7 +135,7 @@ export function listTrackedWorkspaceRoots() {
     }
     const stateFile = path.join(stateRoot, entry.name, "state.json");
     try {
-      const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      const { parsed, stat } = readCachedStateJson(stateFile);
       const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
       const workspaceRoot =
         (typeof parsed?.workspaceRoot === "string" && parsed.workspaceRoot.trim()) ||
@@ -129,7 +144,6 @@ export function listTrackedWorkspaceRoots() {
       if (!workspaceRoot) {
         continue;
       }
-      const stat = fs.statSync(stateFile);
       const newestJobAt = jobs[0]?.updatedAt ?? jobs[0]?.startedAt ?? null;
       results.push({
         workspaceRoot,
@@ -418,6 +432,7 @@ function saveStateUnlocked(cwd, nextState) {
     jobs: pruneJobs(Array.isArray(nextState.jobs) ? nextState.jobs : [], cwd)
   };
   atomicWriteJson(resolveStateFile(cwd), normalized);
+  PARSED_STATE_CACHE.delete(resolveStateFile(cwd));
   return normalized;
 }
 
@@ -479,7 +494,7 @@ export function listJobsByConversation(conversationId) {
   for (const entry of tracked) {
     let parsed;
     try {
-      parsed = JSON.parse(fs.readFileSync(entry.stateFile, "utf8"));
+      ({ parsed } = readCachedStateJson(entry.stateFile));
     } catch {
       continue;
     }

@@ -336,20 +336,30 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.equal(inB.isCrossProject, true);
     assert.equal(inB.workspaceName, path.basename(repoB));
 
-    // 4. Native session rename via POST /api/rename (persistent thread -> syncedToCodex=true; ephemeral review -> local fallback)
-    const renamed = await api.renameThread({
+    // 4. Zero-process Sidecar rename (does not cold-spawn codex app-server) + warm manager RPC rename
+    const renamedZeroProc = await api.renameThread({
       workspace: repoA,
       threadId: jobA.threadId,
       jobId: jobA.jobId,
       name: "重构权限校验逻辑"
     });
-    assert.equal(renamed.ok, true);
-    assert.equal(renamed.syncedToCodex, true);
-    assert.equal(renamed.threadName, "重构权限校验逻辑");
+    assert.equal(renamedZeroProc.ok, true);
+    assert.equal(renamedZeroProc.syncedToCodex, false);
+    assert.equal(renamedZeroProc.threadName, "重构权限校验逻辑");
 
-    const afterRename = await api.getStatus({ workspace: repoA, conversationId: "conv-shared" });
+    const afterRename = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", fast: true });
     assert.equal(afterRename.jobs.find((j) => j.jobId === jobA.jobId)?.threadName, "重构权限校验逻辑");
     assert.equal(afterRename.conversationJobs.find((j) => j.jobId === jobA.jobId)?.threadName, "重构权限校验逻辑");
+
+    // Warm CodexJobManager rename syncs via thread/name/set RPC
+    const renamedWarm = await manager.renameThread({
+      cwd: repoA,
+      threadId: jobA.threadId,
+      jobId: jobA.jobId,
+      name: "权限校验重构（已同步）"
+    });
+    assert.equal(renamedWarm.ok, true);
+    assert.equal(renamedWarm.syncedToCodex, true);
 
     const revJob = await manager.runReview({ cwd: repoA, mode: "standard", conversationId: "conv-shared" });
     const revRenamed = await api.renameThread({
@@ -360,8 +370,41 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     });
     assert.equal(revRenamed.ok, true);
     assert.equal(revRenamed.syncedToCodex, false);
-    const afterRevRename = await api.getStatus({ workspace: repoA, conversationId: "conv-shared" });
+    const afterRevRename = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", fast: true });
     assert.equal(afterRevRename.jobs.find((j) => j.jobId === revJob.jobId)?.threadName, "首轮代码审查记录");
+
+    // 4b. Prove getStatus(fast) + getOptions(models_cache.json) + rename spawn ZERO codex child processes
+    fs.writeFileSync(
+      path.join(fakeCodexDir, "models_cache.json"),
+      JSON.stringify({
+        models: [
+          {
+            slug: "gpt-6.2-sol",
+            display_name: "GPT-6.2-Sol",
+            visibility: "list",
+            default_reasoning_level: "medium",
+            supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }]
+          },
+          { slug: "hidden-internal", visibility: "hide" }
+        ]
+      }),
+      "utf8"
+    );
+    const zeroProcApi = createConsoleApi({
+      codexBin: "/nonexistent/must-never-spawn-codex",
+      codexConfigPath: fakeConfigPath
+    });
+    try {
+      const fastStatus = await zeroProcApi.getStatus({ workspace: repoB, conversationId: "conv-shared", fast: true });
+      assert.equal(fastStatus.serverVersion, CONSOLE_API_VERSION);
+      assert.equal(fastStatus.jobs.length, 2);
+      const localOpts = await zeroProcApi.getOptions({ workspace: repoB });
+      assert.equal(localOpts.ok, true);
+      assert.equal(localOpts.models.length, 1);
+      assert.equal(localOpts.models[0].id, "gpt-6.2-sol");
+    } finally {
+      await zeroProcApi.close();
+    }
 
     // 5. Workspace defaultModel / defaultEffort / defaultServiceTier persistence & inheritance
     const setDefs = api.updateConfig({

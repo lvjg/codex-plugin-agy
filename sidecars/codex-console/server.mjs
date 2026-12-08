@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -11,7 +11,8 @@ import { MuxAppServerClient } from "../../scripts/lib/app-server-mux.mjs";
 import {
   getCodexAuthStatusFromClient,
   getCodexAvailability,
-  getCodexModelsAndLimitsFromClient
+  getCodexModelsAndLimitsFromClient,
+  resolveCodexBinary
 } from "../../scripts/lib/codex-env.mjs";
 import { enqueueControlCommand, waitForControlAck } from "../../scripts/lib/control-queue.mjs";
 import { CodexJobManager } from "../../scripts/lib/job-manager.mjs";
@@ -26,6 +27,7 @@ import {
   normalizePersistedJob,
   readLogTail,
   setConfig,
+  updateThreadNameInWorkspace,
   upsertJob
 } from "../../scripts/lib/state-store.mjs";
 import { canonicalizePath, resolveWorkspaceRoot } from "../../scripts/lib/workspace.mjs";
@@ -36,7 +38,9 @@ export const CONSOLE_API_VERSION = "2026.12.08-v2";
 const HTML_PATH = new URL("./index.html", import.meta.url);
 const MAX_DIFF_BYTES = 128 * 1024;
 const MAX_UNTRACKED_PREVIEW_BYTES = 16 * 1024;
-const PROBE_CACHE_TTL_MS = 60_000;
+const PROBE_CACHE_TTL_MS = 300_000;
+const WORKING_TREE_CACHE_TTL_MS = 10_000;
+const PROJECTS_CACHE_TTL_MS = 5_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 3_500;
 
 function readHtml() {
@@ -72,9 +76,15 @@ function normalizeWorkspaceInput(raw) {
   return "";
 }
 
+const tomlCache = { path: "", mtimeMs: 0, size: 0, defaults: null };
+
 function readTomlDefaults(configPath = process.env.CODEX_CONFIG_PATH ?? path.join(os.homedir(), ".codex", "config.toml")) {
-  const defaults = { model: null, effort: null, serviceTier: null };
   try {
+    const stat = fs.statSync(configPath);
+    if (tomlCache.path === configPath && tomlCache.mtimeMs === stat.mtimeMs && tomlCache.size === stat.size && tomlCache.defaults) {
+      return { ...tomlCache.defaults };
+    }
+    const defaults = { model: null, effort: null, serviceTier: null, modelProvider: null };
     const raw = fs.readFileSync(configPath, "utf8");
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -87,11 +97,136 @@ function readTomlDefaults(configPath = process.env.CODEX_CONFIG_PATH ?? path.joi
       if (mEff) defaults.effort = mEff[1];
       const mTier = trimmed.match(/^service_tier\s*=\s*"([^"]+)"/);
       if (mTier) defaults.serviceTier = mTier[1];
+      const mProv = trimmed.match(/^model_provider\s*=\s*"([^"]+)"/);
+      if (mProv) defaults.modelProvider = mProv[1];
+    }
+    tomlCache.path = configPath;
+    tomlCache.mtimeMs = stat.mtimeMs;
+    tomlCache.size = stat.size;
+    tomlCache.defaults = defaults;
+    return { ...defaults };
+  } catch {
+    return { model: null, effort: null, serviceTier: null, modelProvider: null };
+  }
+}
+
+const modelsFileCache = { path: "", mtimeMs: 0, size: 0, models: null };
+
+export function readLocalModelsCache(codexConfigPath = undefined) {
+  const codexDir = codexConfigPath
+    ? path.dirname(codexConfigPath)
+    : (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+  const cachePath = path.join(codexDir, "models_cache.json");
+  try {
+    const stat = fs.statSync(cachePath);
+    if (
+      modelsFileCache.path === cachePath &&
+      modelsFileCache.mtimeMs === stat.mtimeMs &&
+      modelsFileCache.size === stat.size &&
+      Array.isArray(modelsFileCache.models)
+    ) {
+      return modelsFileCache.models;
+    }
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    const items = Array.isArray(parsed?.models) ? parsed.models : (Array.isArray(parsed?.data) ? parsed.data : []);
+    const models = [];
+    for (const item of items) {
+      if (item?.visibility === "hide") continue;
+      const id = String(item?.slug || item?.id || item?.model || "").trim();
+      if (!id) continue;
+      const rawEfforts = Array.isArray(item.supported_reasoning_levels)
+        ? item.supported_reasoning_levels
+        : (Array.isArray(item.supportedReasoningEfforts) ? item.supportedReasoningEfforts : []);
+      const efforts = rawEfforts
+        .map((e) => (typeof e === "string" ? e : (e?.effort || e?.reasoningEffort || "")))
+        .filter((e) => typeof e === "string" && e.trim());
+      models.push({
+        id,
+        displayName: String(item.display_name || item.displayName || id).trim(),
+        defaultReasoningEffort: String(item.default_reasoning_level || item.defaultReasoningEffort || "").trim() || null,
+        supportedReasoningEfforts: [...new Set(efforts)]
+      });
+    }
+    modelsFileCache.path = cachePath;
+    modelsFileCache.mtimeMs = stat.mtimeMs;
+    modelsFileCache.size = stat.size;
+    modelsFileCache.models = models;
+    return models;
+  } catch {
+    return null;
+  }
+}
+
+function readLocalAuthPresence(codexConfigPath = undefined, defaults = {}) {
+  const codexDir = codexConfigPath
+    ? path.dirname(codexConfigPath)
+    : (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+  const authPath = path.join(codexDir, "auth.json");
+  try {
+    const stat = fs.statSync(authPath);
+    if (stat.isFile() && stat.size > 2) {
+      return { loggedIn: true, authMethod: "local", provider: defaults.modelProvider || "openai", detail: "local auth.json present" };
     }
   } catch {
-    // Config file may not exist yet.
+    // No auth.json on disk.
   }
-  return defaults;
+  if (process.env.OPENAI_API_KEY || (defaults.modelProvider && defaults.modelProvider !== "openai")) {
+    return { loggedIn: true, authMethod: "env", provider: defaults.modelProvider || "openai", detail: "env/provider configured" };
+  }
+  return null;
+}
+
+function runGitAsync(cwd, args, maxBuffer = 2 * 1024 * 1024) {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      args,
+      { cwd, encoding: "utf8", timeout: 3500, maxBuffer },
+      (err, stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, stdout: stdout || "", stderr: stderr || "" });
+        } else {
+          resolve({ ok: true, stdout: stdout || "" });
+        }
+      }
+    );
+  });
+}
+
+function hasDotGitMarker(targetDir) {
+  try {
+    fs.lstatSync(path.join(targetDir, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parsePorcelainPaths(stdout) {
+  const filePaths = [];
+  for (const rawLine of (stdout || "").split(/\r?\n/)) {
+    if (!rawLine || rawLine.length < 4) continue;
+    let fp = rawLine.slice(3).trim();
+    if (fp.includes(" -> ")) fp = fp.split(" -> ").pop().trim();
+    if (fp.startsWith('"') && fp.endsWith('"')) {
+      try { fp = JSON.parse(fp); } catch {}
+    }
+    if (fp) filePaths.push(fp);
+  }
+  return filePaths;
+}
+
+function parseNumstatTotals(stdout) {
+  let added = 0;
+  let deleted = 0;
+  for (const line of (stdout || "").split(/\r?\n/)) {
+    if (!line) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    if (parts[0] !== "-") added += Number.parseInt(parts[0], 10) || 0;
+    if (parts[1] !== "-") deleted += Number.parseInt(parts[1], 10) || 0;
+  }
+  return { added, deleted };
 }
 
 function runGitSync(cwd, args, maxBuffer = 2 * 1024 * 1024) {
@@ -170,33 +305,58 @@ export function computeWorkingTreeSummary(targetDir) {
   if (!targetDir || !fs.existsSync(targetDir)) {
     return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
   }
-  const check = runGitSync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
-  if (!check.ok || check.stdout.trim() !== "true") {
+  if (!hasDotGitMarker(targetDir)) {
+    const check = runGitSync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
+    if (!check.ok || check.stdout.trim() !== "true") {
+      return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    }
+  }
+  const stRes = runGitSync(targetDir, ["status", "--porcelain=v1"]);
+  if (!stRes.ok) {
     return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
   }
-  const hasHead = runGitSync(targetDir, ["rev-parse", "--verify", "HEAD"]).ok;
-  const stRes = runGitSync(targetDir, ["status", "--porcelain=v1", "-uall"]);
-  const filePaths = [];
-  for (const rawLine of (stRes.stdout || "").split(/\r?\n/)) {
-    if (!rawLine || rawLine.length < 4) continue;
-    let fp = rawLine.slice(3).trim();
-    if (fp.includes(" -> ")) fp = fp.split(" -> ").pop().trim();
-    if (fp.startsWith('"') && fp.endsWith('"')) {
-      try { fp = JSON.parse(fp); } catch {}
-    }
-    if (fp) filePaths.push(fp);
-  }
+  const filePaths = parsePorcelainPaths(stRes.stdout);
   let added = 0;
   let deleted = 0;
   if (filePaths.length > 0) {
-    const numRes = runGitSync(targetDir, hasHead ? ["diff", "HEAD", "--numstat"] : ["diff", "--numstat"]);
-    for (const line of (numRes.stdout || "").split(/\r?\n/)) {
-      if (!line) continue;
-      const parts = line.split("\t");
-      if (parts.length < 3) continue;
-      if (parts[0] !== "-") added += Number.parseInt(parts[0], 10) || 0;
-      if (parts[1] !== "-") deleted += Number.parseInt(parts[1], 10) || 0;
+    let numRes = runGitSync(targetDir, ["diff", "HEAD", "--numstat"]);
+    if (!numRes.ok) {
+      numRes = runGitSync(targetDir, ["diff", "--numstat"]);
     }
+    ({ added, deleted } = parseNumstatTotals(numRes.stdout));
+  }
+  return {
+    isGit: true,
+    filesCount: filePaths.length,
+    added,
+    deleted,
+    sampleFiles: filePaths.slice(0, 4)
+  };
+}
+
+async function computeWorkingTreeSummaryAsync(targetDir) {
+  if (!targetDir || !fs.existsSync(targetDir)) {
+    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+  }
+  if (!hasDotGitMarker(targetDir)) {
+    const check = await runGitAsync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
+    if (!check.ok || check.stdout.trim() !== "true") {
+      return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    }
+  }
+  const stRes = await runGitAsync(targetDir, ["status", "--porcelain=v1"]);
+  if (!stRes.ok) {
+    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+  }
+  const filePaths = parsePorcelainPaths(stRes.stdout);
+  let added = 0;
+  let deleted = 0;
+  if (filePaths.length > 0) {
+    let numRes = await runGitAsync(targetDir, ["diff", "HEAD", "--numstat"]);
+    if (!numRes.ok) {
+      numRes = await runGitAsync(targetDir, ["diff", "--numstat"]);
+    }
+    ({ added, deleted } = parseNumstatTotals(numRes.stdout));
   }
   return {
     isGit: true,
@@ -483,15 +643,76 @@ export function createConsoleApi(options = {}) {
     };
   }
 
+  let cachedBinaryPath = undefined;
+  function getBinaryFast() {
+    if (cachedBinaryPath === undefined) {
+      cachedBinaryPath = resolveCodexBinary(codexBin);
+    }
+    return cachedBinaryPath;
+  }
+
+  const workingTreeCache = new Map(); // workspaceRoot -> { checkedAt, summary }
+  const inflightWorkingTree = new Map(); // workspaceRoot -> Promise
+  const projectsCache = { key: "", checkedAt: 0, projects: null };
+
+  function getProjectsFast(hostWs, forceRefresh = false) {
+    const now = Date.now();
+    const key = hostWs || "";
+    if (!forceRefresh && projectsCache.projects && projectsCache.key === key && now - projectsCache.checkedAt < PROJECTS_CACHE_TTL_MS) {
+      return projectsCache.projects.map((p) => ({ ...p }));
+    }
+    const projects = listKnownProjects({
+      workspacePaths: hostWs ? [hostWs] : [],
+      configPath: codexConfigPath
+    });
+    projectsCache.key = key;
+    projectsCache.checkedAt = now;
+    projectsCache.projects = projects;
+    return projects.map((p) => ({ ...p }));
+  }
+
+  function refreshWorkingTreeInBackground(workspaceRoot) {
+    if (!workspaceRoot || inflightWorkingTree.has(workspaceRoot)) {
+      return;
+    }
+    const p = computeWorkingTreeSummaryAsync(workspaceRoot)
+      .then((summary) => {
+        workingTreeCache.set(workspaceRoot, { checkedAt: Date.now(), summary });
+      })
+      .catch(() => {})
+      .finally(() => {
+        inflightWorkingTree.delete(workspaceRoot);
+      });
+    inflightWorkingTree.set(workspaceRoot, p);
+  }
+
+  function getWorkingTreeForStatus(workspaceRoot, { fast = false, forceRefresh = false } = {}) {
+    const cached = workingTreeCache.get(workspaceRoot);
+    const fresh = cached && !forceRefresh && Date.now() - cached.checkedAt < WORKING_TREE_CACHE_TTL_MS;
+    if (fresh) {
+      return cached.summary;
+    }
+    if (fast) {
+      refreshWorkingTreeInBackground(workspaceRoot);
+      if (cached) {
+        return cached.summary;
+      }
+      const isGit = hasDotGitMarker(workspaceRoot);
+      return { isGit, pending: isGit, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    }
+    const summary = computeWorkingTreeSummary(workspaceRoot);
+    workingTreeCache.set(workspaceRoot, { checkedAt: Date.now(), summary });
+    return summary;
+  }
+
   async function getStatus(params = {}) {
     const requestedWs = normalizeWorkspaceInput(params.workspace);
     const hostWs = normalizeWorkspaceInput(params.hostWorkspace);
     const conversationId = typeof params.conversationId === "string" ? params.conversationId.trim() : "";
-    const pinnedPaths = hostWs ? [hostWs] : [];
-    const projects = listKnownProjects({
-      workspacePaths: pinnedPaths,
-      configPath: codexConfigPath
-    });
+    const fast = params.fast === "1" || params.fast === "true" || params.fast === true;
+    const forceRefresh = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
+
+    const projects = getProjectsFast(hostWs, forceRefresh);
     if (requestedWs && !projects.some((p) => canonicalizePath(p.path) === canonicalizePath(requestedWs))) {
       projects.unshift({
         name: path.basename(requestedWs) || requestedWs,
@@ -523,13 +744,21 @@ export function createConsoleApi(options = {}) {
       (j) => j.status === "running" || j.status === "awaiting_input"
     ).length;
 
-    const defaults = readTomlDefaults(codexConfigPath);
-    const probed = await probeCodex(false);
+    // Zero-process status path: NEVER spawn codex app-server inside getStatus().
+    const tomlDefs = readTomlDefaults(codexConfigPath);
+    const defaults = {
+      model: tomlDefs.model,
+      effort: tomlDefs.effort,
+      serviceTier: tomlDefs.serviceTier
+    };
+    const binaryPath = getBinaryFast();
+    const available = probeCache.available !== null ? probeCache.available : Boolean(binaryPath);
+    const auth = probeCache.auth ?? readLocalAuthPresence(codexConfigPath, tomlDefs);
 
-    if (probed.auth) {
-      if (!defaults.model && probed.auth.defaultModel) defaults.model = probed.auth.defaultModel;
-      if (!defaults.effort && probed.auth.defaultReasoningEffort) defaults.effort = probed.auth.defaultReasoningEffort;
-      if (!defaults.serviceTier && probed.auth.defaultServiceTier) defaults.serviceTier = probed.auth.defaultServiceTier;
+    if (probeCache.auth) {
+      if (!defaults.model && probeCache.auth.defaultModel) defaults.model = probeCache.auth.defaultModel;
+      if (!defaults.effort && probeCache.auth.defaultReasoningEffort) defaults.effort = probeCache.auth.defaultReasoningEffort;
+      if (!defaults.serviceTier && probeCache.auth.defaultServiceTier) defaults.serviceTier = probeCache.auth.defaultServiceTier;
     }
 
     if (!workspaceRoot) {
@@ -541,10 +770,10 @@ export function createConsoleApi(options = {}) {
         config: null,
         defaults,
         projects,
-        available: probed.available,
-        version: probed.version,
-        auth: probed.auth,
-        quota: probed.rateLimits,
+        available,
+        version: probeCache.version,
+        auth,
+        quota: probeCache.rateLimits,
         workingTree: { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] },
         jobs: [],
         conversationJobs,
@@ -556,7 +785,7 @@ export function createConsoleApi(options = {}) {
     }
 
     const config = getConfig(workspaceRoot);
-    const workingTree = computeWorkingTreeSummary(workspaceRoot);
+    const workingTree = getWorkingTreeForStatus(workspaceRoot, { fast, forceRefresh });
     const rawJobs = listJobs(workspaceRoot).map((j) => normalizePersistedJob(j));
     const jobs = rawJobs
       .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
@@ -594,10 +823,10 @@ export function createConsoleApi(options = {}) {
       config,
       defaults,
       projects,
-      available: probed.available,
-      version: probed.version,
-      auth: probed.auth,
-      quota: probed.rateLimits,
+      available,
+      version: probeCache.version,
+      auth,
+      quota: probeCache.rateLimits,
       workingTree,
       jobs,
       conversationJobs,
@@ -611,12 +840,32 @@ export function createConsoleApi(options = {}) {
   async function getOptions(params = {}) {
     const force = params.refresh === "1" || params.refresh === "true" || params.refresh === true;
     const requestedWs = normalizeWorkspaceInput(params.workspace);
-    const projects = listKnownProjects({
-      workspacePaths: requestedWs ? [requestedWs] : [],
-      configPath: codexConfigPath
-    });
+    const projects = getProjectsFast(requestedWs, force);
+    const tomlDefs = readTomlDefaults(codexConfigPath);
+    const defaults = {
+      model: tomlDefs.model,
+      effort: tomlDefs.effort,
+      serviceTier: tomlDefs.serviceTier
+    };
+
+    // Fast zero-process path: read ~/.codex/models_cache.json when not force-refreshing.
+    if (!force) {
+      const cachedModels = probeCache.models ?? readLocalModelsCache(codexConfigPath);
+      if (Array.isArray(cachedModels) && cachedModels.length > 0) {
+        const binaryPath = getBinaryFast();
+        return {
+          ok: true,
+          available: probeCache.available !== null ? probeCache.available : Boolean(binaryPath),
+          version: probeCache.version,
+          auth: probeCache.auth ?? readLocalAuthPresence(codexConfigPath, tomlDefs),
+          defaults,
+          models: cachedModels,
+          projects
+        };
+      }
+    }
+
     const probed = await probeCodex(force);
-    const defaults = readTomlDefaults(codexConfigPath);
     if (probed.auth) {
       if (!defaults.model && probed.auth.defaultModel) defaults.model = probed.auth.defaultModel;
       if (!defaults.effort && probed.auth.defaultReasoningEffort) defaults.effort = probed.auth.defaultReasoningEffort;
@@ -628,7 +877,7 @@ export function createConsoleApi(options = {}) {
       version: probed.version,
       auth: probed.auth,
       defaults,
-      models: probed.models ?? [],
+      models: probed.models ?? readLocalModelsCache(codexConfigPath) ?? [],
       projects
     };
   }
@@ -660,8 +909,19 @@ export function createConsoleApi(options = {}) {
         };
       }
     }
+    const diff = computeGitDiffSummary(workspaceRoot);
+    workingTreeCache.set(workspaceRoot, {
+      checkedAt: Date.now(),
+      summary: {
+        isGit: Boolean(diff.isGit),
+        filesCount: (diff.files || []).length,
+        added: diff.summary?.added || 0,
+        deleted: diff.summary?.deleted || 0,
+        sampleFiles: (diff.files || []).slice(0, 4).map((f) => f.path)
+      }
+    });
     return {
-      ...computeGitDiffSummary(workspaceRoot),
+      ...diff,
       source: "workspace"
     };
   }
@@ -881,6 +1141,7 @@ export function createConsoleApi(options = {}) {
         worktree: params.worktree === "create" ? "create" : undefined,
         conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
       });
+      projectsCache.checkedAt = 0;
       return { ok: true, statusCode: 200, ...started };
     } catch (err) {
       return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
@@ -906,6 +1167,7 @@ export function createConsoleApi(options = {}) {
         serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
         conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
       });
+      projectsCache.checkedAt = 0;
       return { ok: true, statusCode: 200, ...started };
     } catch (err) {
       return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
@@ -932,6 +1194,7 @@ export function createConsoleApi(options = {}) {
       if (forked?.ok === false) {
         return { ok: false, statusCode: 400, error: forked.detail || "thread/fork unsupported." };
       }
+      projectsCache.checkedAt = 0;
       return { ok: true, statusCode: 200, ...forked };
     } catch (err) {
       return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
@@ -942,7 +1205,7 @@ export function createConsoleApi(options = {}) {
     const workspaceRoot = normalizeWorkspaceInput(params.workspace);
     const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
     const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
-    const name = typeof params.name === "string" ? params.name.trim() : "";
+    const name = typeof params.name === "string" ? params.name.trim().replace(/\s+/g, " ").slice(0, 120) : "";
     if (!workspaceRoot || !name || (!threadId && !jobId)) {
       return {
         ok: false,
@@ -950,14 +1213,39 @@ export function createConsoleApi(options = {}) {
         error: "`workspace`, `name`, and either `threadId` or `jobId` are required."
       };
     }
+    // Zero-process fast path: only piggyback codex app-server RPC if a warm client is already alive.
+    if (jobManager?.pool?.getAliveClient(workspaceRoot)) {
+      try {
+        const res = await jobManager.renameThread({
+          cwd: workspaceRoot,
+          threadId: threadId || undefined,
+          jobId: jobId || undefined,
+          name
+        });
+        return { ok: true, statusCode: 200, ...res };
+      } catch (err) {
+        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
     try {
-      const res = await getJobManager().renameThread({
-        cwd: workspaceRoot,
-        threadId: threadId || undefined,
-        jobId: jobId || undefined,
-        name
+      const persistedRes = updateThreadNameInWorkspace(workspaceRoot, {
+        threadId: threadId || null,
+        jobId: jobId || null,
+        threadName: name
       });
-      return { ok: true, statusCode: 200, ...res };
+      if (persistedRes.updatedCount === 0) {
+        return { ok: false, statusCode: 404, error: "No matching job or thread found to rename." };
+      }
+      return {
+        ok: true,
+        statusCode: 200,
+        workspaceRoot,
+        threadId: threadId || null,
+        jobId: jobId || null,
+        threadName: name,
+        syncedToCodex: false,
+        updatedCount: persistedRes.updatedCount
+      };
     } catch (err) {
       return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
     }

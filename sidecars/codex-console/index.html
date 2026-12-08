@@ -1671,9 +1671,9 @@
         <span class="brand-title">Codex 控制台</span>
       </div>
       <div class="top-actions">
-        <button class="quota-pill" id="quotaPill" type="button" title="点击刷新 Codex 实时剩余额度">
+        <button class="quota-pill empty" id="quotaPill" type="button" title="按需查询 Codex 实时剩余额度（不常驻后台进程）">
           <span class="quota-track"><span class="quota-fill" id="quotaFill"></span></span>
-          <span id="quotaText"><span class="quota-pct">额度 --</span></span>
+          <span id="quotaText"><span class="quota-pct">查额度</span></span>
         </button>
         <button class="icon-btn" id="settingsBtn" type="button" title="执行偏好与 Stop 门禁设置" aria-expanded="false">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -1835,6 +1835,8 @@
         browseWorkspace: "",
         settingsWorkspace: "",
         settingsConfigByWs: new Map(),
+        statusCacheByWs: new Map(),
+        pollSeq: 0,
         settingsOpen: false,
         versionDismissed: false,
         conversationId: (window.sidecar && window.sidecar.conversationId) || "",
@@ -2236,8 +2238,8 @@
         if (!quota || (!quota.primary && !quota.secondary)) {
           pill.classList.add("empty");
           fill.style.width = "0%";
-          text.innerHTML = '<span class="quota-pct">额度 --</span>';
-          pill.title = "点击查询 Codex 实时剩余额度";
+          text.innerHTML = '<span class="quota-pct">查额度</span>';
+          pill.title = "按需查询 Codex 实时剩余额度（不常驻后台进程）";
           return;
         }
         const win = quota.primary || quota.secondary;
@@ -2540,9 +2542,6 @@
 
       function renderContextStrip(data) {
         const strip = $("ctxStrip");
-        if (document.activeElement && document.activeElement.id === "ctxProjectSelect") {
-          return;
-        }
         const convId = syncConversationId();
         const hasConv = Boolean(convId);
         const projects = Array.isArray(data.projects) ? data.projects : [];
@@ -2552,6 +2551,13 @@
         const pool = getPrimaryJobPool(data);
         const uniqueRepos = [...new Set(pool.map((j) => j.workspaceName).filter(Boolean))];
         const curWs = state.browseWorkspace || data.workspaceRoot || "";
+
+        if (document.activeElement && document.activeElement.id === "ctxProjectSelect") {
+          const dot = strip.querySelector(".ctx-dot");
+          if (dot) dot.classList.toggle("live", activeCount > 0);
+          return;
+        }
+
         const sig = [
           state.viewScope,
           hasConv ? "1" : "0",
@@ -2640,7 +2646,23 @@
         state.expandedDiffFiles.clear();
         state.inlineComposer = null;
         state.renameTarget = null;
-        pollNow(true);
+
+        // Instant optimistic paint from local workspace cache (0ms perceived switch)
+        const cached = nextPath ? state.statusCacheByWs.get(nextPath) : null;
+        if (cached && state.lastStatus) {
+          const optimistic = { ...state.lastStatus, ...cached };
+          state.lastStatus = optimistic;
+          renderMastheadBadges(optimistic);
+          renderContextStrip(optimistic);
+          renderJobs(optimistic, { forceRender: true });
+        } else if (nextPath) {
+          const name = nextPath.split("/").filter(Boolean).pop() || nextPath;
+          $("jobsList").innerHTML = `<div class="empty-state" style="padding:18px 14px;">
+            <div class="empty-title">正在切换至 ${esc(name)}…</div>
+            <div class="empty-desc">正在读取本地任务记录</div>
+          </div>`;
+        }
+        pollNow(true, { fast: true });
       }
 
       // ── Stepper & Job Cards ──
@@ -2999,6 +3021,13 @@
           return "";
         }
         const wt = data.workingTree;
+        if (wt.pending) {
+          return `<div class="wt-clean-strip">
+            <span class="wt-clean-l">
+              <span><strong>${esc(data.workspaceName || "工作区")}</strong> · 正在后台检测 Git 变更…</span>
+            </span>
+          </div>`;
+        }
         if (wt.filesCount === 0) {
           return `<div class="wt-clean-strip">
             <span class="wt-clean-l">
@@ -3726,7 +3755,8 @@
         }
       }
 
-      async function pollNow(forceRender = false) {
+      async function pollNow(forceRender = false, { fast = true, refresh = false } = {}) {
+        const seq = ++state.pollSeq;
         const prevConv = state.conversationId;
         const convId = syncConversationId();
         if (!convId && state.viewScope === "session") {
@@ -3737,12 +3767,28 @@
         if (ws) qs.push("workspace=" + encodeURIComponent(ws));
         if (state.hostWorkspace) qs.push("hostWorkspace=" + encodeURIComponent(state.hostWorkspace));
         if (convId) qs.push("conversationId=" + encodeURIComponent(convId));
+        if (fast) qs.push("fast=1");
+        if (refresh) qs.push("refresh=1");
         try {
           const r = await apiFetch("/api/status" + (qs.length ? "?" + qs.join("&") : ""));
           const data = await r.json();
+          if (seq !== state.pollSeq) {
+            return; // Discard stale response from an earlier project/view switch.
+          }
           state.lastStatus = data;
-          if (data.workspaceRoot && data.config) {
-            state.settingsConfigByWs.set(data.workspaceRoot, data.config);
+          if (data.workspaceRoot) {
+            if (data.config) {
+              state.settingsConfigByWs.set(data.workspaceRoot, data.config);
+            }
+            state.statusCacheByWs.set(data.workspaceRoot, {
+              workspaceRoot: data.workspaceRoot,
+              workspaceName: data.workspaceName,
+              config: data.config,
+              workingTree: data.workingTree,
+              jobs: data.jobs,
+              sameWorkspaceActiveCount: data.sameWorkspaceActiveCount,
+              otherConversationWriteConflict: data.otherConversationWriteConflict
+            });
           }
 
           renderQuota(data.quota);
@@ -3759,9 +3805,12 @@
             loadDiff();
           }
           const anyActive = (data.conversationActiveCount || 0) > 0 || (data.sameWorkspaceActiveCount || 0) > 0;
-          schedulePoll(anyActive ? 2400 : 7500);
+          const nextMs = data.workingTree?.pending ? 450 : (anyActive ? 2500 : 8000);
+          schedulePoll(nextMs);
         } catch {
-          schedulePoll(7500);
+          if (seq === state.pollSeq) {
+            schedulePoll(8000);
+          }
         }
       }
 
@@ -3822,8 +3871,8 @@
       $("refreshBtn").onclick = async () => {
         const btn = $("refreshBtn");
         btn.classList.add("spin");
-        await pollNow(true);
-        await loadOptions(true);
+        await pollNow(true, { fast: false, refresh: true });
+        if (state.settingsOpen) await loadOptions(true);
         if (state.activeView === "diff") await loadDiff();
         btn.classList.remove("spin");
       };
@@ -3874,21 +3923,18 @@
         if (!document.hidden) pollNow(false);
       });
 
-      // Bootstrap
+      // Bootstrap (zero-process initial load; models & quota fetched lazily on demand)
       if (window.sidecar && typeof window.sidecar.getWorkspaceUris === "function") {
         window.sidecar.getWorkspaceUris().then((uris) => {
           if (Array.isArray(uris) && uris.length > 0) {
             state.hostWorkspace = uris[0];
           }
-          pollNow(true);
-          loadOptions(false);
+          pollNow(true, { fast: true });
         }).catch(() => {
-          pollNow(true);
-          loadOptions(false);
+          pollNow(true, { fast: true });
         });
       } else {
-        pollNow(true);
-        loadOptions(false);
+        pollNow(true, { fast: true });
       }
 
       if (window.sidecar && typeof window.sidecar.onWorkspaceChange === "function") {
