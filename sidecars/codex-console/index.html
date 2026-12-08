@@ -117,8 +117,8 @@
     ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--soft); }
 
-    button, input, textarea { font: inherit; color: inherit; }
-    :is(button, input, textarea, summary):focus-visible {
+    button, input, textarea, select { font: inherit; color: inherit; }
+    :is(button, input, textarea, select, summary):focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 1px;
     }
@@ -1069,179 +1069,182 @@
     }
     .detail-folds details.fold { margin-top: 4px; }
 
-    /* ── Launch Studio View (inspired by codex-picker-preview) ── */
-    .studio-label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--soft);
-      margin-bottom: 7px;
-    }
-    .studio-label .picked {
-      color: var(--accent);
-      font-weight: 600;
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-
-    /* Project List Tree */
-    .project-list {
-      border: 1px solid var(--line);
-      border-radius: var(--radius-md);
-      background: var(--bg);
-      max-height: 164px;
-      overflow-y: auto;
-      padding: 4px;
+    /* ── Launch View (Calm Prompt-First Composer + Settings Rows) ── */
+    .composer-card {
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      gap: 2px;
     }
-    .proj-item {
+    .composer-modes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 2px;
+      padding: 4px;
+      margin: 10px 10px 0;
+      border-radius: 8px;
+      background: var(--well);
+      border: 1px solid var(--line);
+    }
+    .composer-mode {
+      border: none;
+      background: transparent;
+      color: var(--soft);
+      padding: 5px 6px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 130ms var(--ease);
+    }
+    .composer-mode:hover { color: var(--ink); }
+    .composer-mode.active {
+      background: var(--card-bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: var(--shadow-seg);
+    }
+    .prompt-box {
+      width: 100%;
+      min-height: 92px;
+      max-height: 180px;
+      resize: vertical;
+      padding: 11px 12px 8px;
+      border: none;
+      background: transparent;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+    .prompt-box:focus { outline: none; }
+    .prompt-box::placeholder { color: var(--faint); }
+    .composer-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      padding: 8px 10px 9px 12px;
+      border-top: 1px solid var(--line);
+      background: color-mix(in srgb, var(--well) 40%, var(--card-bg));
+    }
+    .composer-hint {
+      font-size: 11px;
+      color: var(--faint);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Native-Style Grouped Parameter List */
+    .param-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 3px;
+      margin-bottom: 6px;
+    }
+    .param-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--soft);
+    }
+    .param-reset {
+      border: none;
+      background: transparent;
+      padding: 1px 4px;
+      border-radius: 5px;
+      font-size: 11px;
+      color: var(--accent);
+      cursor: pointer;
+    }
+    .param-reset:hover { background: var(--accent-soft); }
+    .param-group {
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+    .param-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 40px;
+      padding: 6px 12px;
+    }
+    .param-row + .param-row {
+      border-top: 1px solid var(--line);
+    }
+    .param-key {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-2);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      max-width: 68%;
+      min-width: 0;
+    }
+    .row-select {
+      appearance: none;
+      -webkit-appearance: none;
       width: 100%;
-      text-align: left;
       border: 1px solid transparent;
       background: transparent;
       border-radius: 6px;
-      padding: 6px 8px;
-      cursor: pointer;
-      transition: all 120ms var(--ease);
-    }
-    .proj-item:hover { background: var(--hover); }
-    .proj-item.active {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-    }
-    .proj-left {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-    .proj-name {
-      font-size: 12.5px;
-      font-weight: 550;
+      padding: 4px 22px 4px 8px;
+      font-size: 12px;
+      font-weight: 500;
       color: var(--ink);
+      text-align: right;
+      text-align-last: right;
+      cursor: pointer;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      transition: background 120ms var(--ease), border-color 120ms var(--ease);
     }
-    .proj-item.active .proj-name { color: var(--accent); font-weight: 600; }
-    .proj-src {
-      font-size: 10.5px;
-      color: var(--soft);
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--well);
-      flex-shrink: 0;
+    .row-select:hover { background: var(--hover); }
+    .row-select.mono { font-family: var(--mono); font-size: 11.5px; }
+    .row-select.is-default { color: var(--soft); font-weight: 450; }
+    .select-caret {
+      position: absolute;
+      right: 6px;
+      width: 12px;
+      height: 12px;
+      color: var(--faint);
+      pointer-events: none;
     }
-
-    /* Model Generation Columns */
-    .model-groups {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
-      gap: 7px;
-    }
-    .model-col {
-      background: var(--well);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-md);
-      padding: 6px;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-    .model-col-head {
-      font-size: 11px;
-      font-weight: 650;
-      color: var(--soft);
-      text-align: center;
-      padding: 1px 0 2px;
-    }
-    .choice-btn {
+    .tier-seg {
       display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-      width: 100%;
-      padding: 6px 7px;
+      padding: 2px;
       border-radius: 7px;
+      background: var(--well);
       border: 1px solid var(--line);
-      background: var(--card-bg);
-      color: var(--ink-2);
-      font-size: 11.5px;
+    }
+    .tier-seg button {
+      border: none;
+      background: transparent;
+      color: var(--soft);
+      padding: 2.5px 9px;
+      border-radius: 5px;
+      font-size: 11px;
       font-weight: 500;
       cursor: pointer;
       transition: all 120ms var(--ease);
     }
-    .choice-btn:hover { border-color: var(--line-strong); background: var(--hover); }
-    .choice-btn.active {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-      color: var(--accent);
+    .tier-seg button:hover { color: var(--ink); }
+    .tier-seg button.active {
+      background: var(--card-bg);
+      color: var(--ink);
       font-weight: 600;
-    }
-    .def-tag {
-      font-size: 9.5px;
-      font-weight: 600;
-      padding: 0 4px;
-      border-radius: 4px;
-      background: var(--well);
-      color: var(--soft);
-    }
-    .choice-btn.active .def-tag {
-      background: color-mix(in srgb, var(--accent) 18%, transparent);
-      color: var(--accent);
-    }
-
-    /* Effort (2-col) + Tier (1-col) Grid */
-    .tuning-grid {
-      display: grid;
-      grid-template-columns: 1.75fr 1fr;
-      gap: 10px;
-      align-items: start;
-    }
-    .effort-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 5px;
-    }
-    .tier-col {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-
-    .prompt-box {
-      width: 100%;
-      min-height: 68px;
-      max-height: 150px;
-      resize: vertical;
-      padding: 8px 10px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--line);
-      background: var(--bg);
-      font-size: 12.5px;
-      line-height: 1.5;
-    }
-    .prompt-box::placeholder { color: var(--soft); }
-    .launch-cta-row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 7px;
-      margin-top: 9px;
-    }
-    .launch-cta-full {
-      width: 100%;
-      padding: 8px 12px;
-      margin-top: 7px;
-      font-size: 12.5px;
-      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-seg);
     }
 
     /* Foldout Logs & Diff */
@@ -1478,47 +1481,57 @@
       <section class="jobs-stack" id="jobsList"></section>
     </div>
 
-    <!-- VIEW 2: LAUNCH STUDIO -->
+    <!-- VIEW 2: LAUNCH COMPOSER -->
     <div class="view" id="viewLaunch">
-      <section class="card">
-        <div class="studio-label">
-          <span>目标项目</span>
-          <span class="picked" id="pickedProjLabel">--</span>
+      <section class="composer-card">
+        <div class="composer-modes" role="tablist">
+          <button class="composer-mode active" id="modeRescue" type="button" data-launch-mode="rescue">编码委派</button>
+          <button class="composer-mode" id="modeReview" type="button" data-launch-mode="review">代码审查</button>
+          <button class="composer-mode" id="modeAdv" type="button" data-launch-mode="adversarial">对抗审查</button>
         </div>
-        <div class="project-list" id="projectList"></div>
+        <textarea class="prompt-box" id="rescuePromptInput" placeholder="描述要交给 Codex 解决的问题、排障线索或修改目标…"></textarea>
+        <div class="composer-foot">
+          <span class="composer-hint" id="composerHint">⌘ / Ctrl + Enter 发送</span>
+          <button class="btn sm primary" id="launchSubmitBtn" type="button">发送给 Codex</button>
+        </div>
       </section>
 
-      <section class="card">
-        <div class="studio-label">
-          <span>选择模型</span>
-          <span class="picked" id="pickedModelLabel">继承默认</span>
+      <div>
+        <div class="param-head">
+          <span class="param-title">执行配置</span>
+          <button class="param-reset" id="resetParamsBtn" type="button" style="display:none;">恢复默认</button>
         </div>
-        <div class="model-groups" id="modelGroups"></div>
-
-        <div style="margin-top:12px;" class="tuning-grid">
-          <div>
-            <div class="studio-label"><span>思考深度</span></div>
-            <div class="effort-grid" id="effortGrid"></div>
+        <section class="param-group">
+          <div class="param-row">
+            <label class="param-key" for="projectSelect">项目</label>
+            <div class="select-wrap">
+              <select class="row-select" id="projectSelect"></select>
+              <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+            </div>
           </div>
-          <div>
-            <div class="studio-label"><span>响应速度</span></div>
-            <div class="tier-col" id="tierCol"></div>
-          </div>
-        </div>
-      </section>
 
-      <section class="card">
-        <div class="studio-label">
-          <span>任务指令或审查重点</span>
-          <span style="font-size:10.5px;color:var(--faint);">⌘/Ctrl + Enter 发送</span>
-        </div>
-        <textarea class="prompt-box" id="rescuePromptInput" placeholder="例如：定位登录超时测试失败根因并修复，或输入对抗审查重点…"></textarea>
-        <div class="launch-cta-row">
-          <button class="btn" id="launchReviewBtn" type="button">标准 Review</button>
-          <button class="btn" id="launchAdvBtn" type="button">对抗审查</button>
-        </div>
-        <button class="btn primary launch-cta-full" id="launchRescueBtn" type="button">委派给 Codex 执行（Rescue）</button>
-      </section>
+          <div class="param-row">
+            <label class="param-key" for="modelSelect">模型</label>
+            <div class="select-wrap">
+              <select class="row-select mono" id="modelSelect"></select>
+              <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+            </div>
+          </div>
+
+          <div class="param-row">
+            <label class="param-key" for="effortSelect">思考深度</label>
+            <div class="select-wrap">
+              <select class="row-select" id="effortSelect"></select>
+              <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+            </div>
+          </div>
+
+          <div class="param-row">
+            <span class="param-key">响应速度</span>
+            <div class="tier-seg" id="tierSeg"></div>
+          </div>
+        </section>
+      </div>
     </div>
 
     <!-- VIEW 3: DIFF VIEWER -->
@@ -1557,6 +1570,7 @@
         selectedWorkspace: "",
         conversationId: (window.sidecar && window.sidecar.conversationId) || "",
         scope: "current",
+        launchMode: "rescue", // rescue | review | adversarial
         selectedModel: "",
         selectedEffort: "",
         selectedTier: "",
@@ -1598,10 +1612,24 @@
       };
       const EFFORT_ORDER = ["ultra", "max", "xhigh", "high", "medium", "low"];
       const TIER_ITEMS = [
-        { id: "priority", label: "极速模式" },
-        { id: "default", label: "标准速度" },
-        { id: "flex", label: "省流 Flex" }
+        { id: "default", label: "标准" },
+        { id: "priority", label: "极速" },
+        { id: "flex", label: "省流" }
       ];
+      const LAUNCH_MODES = {
+        rescue: {
+          placeholder: "描述要交给 Codex 解决的问题、排障线索或修改目标…",
+          cta: "发送给 Codex"
+        },
+        review: {
+          placeholder: "可选：补充本次代码审查的关注点（留空则审查全部未提交改动）…",
+          cta: "开始代码审查"
+        },
+        adversarial: {
+          placeholder: "可选：指定要重点挑战的设计前提、边界条件或并发路径…",
+          cta: "开始对抗审查"
+        }
+      };
 
       function esc(str) {
         return String(str ?? "")
@@ -1821,65 +1849,52 @@
         const defs = data.defaults || {};
         const projects = Array.isArray(data.projects) ? data.projects : [];
         const currentWs = state.selectedWorkspace || data.workspaceRoot || "";
-        const pickedProj = projects.find((p) => p.path === currentWs);
-        $("pickedProjLabel").textContent = pickedProj ? pickedProj.name : (data.workspaceName || "--");
 
-        const projList = $("projectList");
+        // Mode segmented bar & composer copy
+        const modeMeta = LAUNCH_MODES[state.launchMode] || LAUNCH_MODES.rescue;
+        document.querySelectorAll("[data-launch-mode]").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-launch-mode") === state.launchMode);
+        });
+        $("rescuePromptInput").placeholder = modeMeta.placeholder;
+        $("launchSubmitBtn").textContent = modeMeta.cta;
+
+        const hasOverrides = Boolean(state.selectedModel || state.selectedEffort || state.selectedTier);
+        $("resetParamsBtn").style.display = hasOverrides ? "inline-flex" : "none";
+
+        // 1. Project select
+        const projSel = $("projectSelect");
+        const srcLabel = { workspace: "当前", "codex-bridge": "历史", "codex-config": "CLI" };
         if (projects.length === 0) {
-          projList.innerHTML = '<div style="padding:10px;text-align:center;font-size:12px;color:var(--soft);">未发现已知项目</div>';
+          projSel.innerHTML = `<option value="">${esc(data.workspaceName || "未发现项目")}</option>`;
+          projSel.title = data.workspaceRoot || "";
         } else {
-          const srcLabel = { workspace: "当前", "codex-bridge": "历史", "codex-config": "CLI" };
-          projList.innerHTML = projects
-            .map((p) => `<button type="button" class="proj-item ${p.path === currentWs ? "active" : ""}" data-pick-proj="${esc(p.path)}" title="${esc(p.path)}">
-              <span class="proj-left">${ICON_FOLDER}<span class="proj-name">${esc(p.name)}</span></span>
-              <span class="proj-src">${esc(srcLabel[p.source] || p.source)}</span>
-            </button>`)
+          projSel.innerHTML = projects
+            .map((p) => `<option value="${esc(p.path)}" ${p.path === currentWs ? "selected" : ""}>${esc(p.name)}（${esc(srcLabel[p.source] || p.source)}）</option>`)
             .join("");
-          projList.querySelectorAll("[data-pick-proj]").forEach((btn) => {
-            btn.onclick = () => {
-              state.selectedWorkspace = btn.getAttribute("data-pick-proj") || "";
-              state.diffJobId = "";
-              state.diffLoadedForWs = "";
-              state.expandedDiffFiles.clear();
-              renderLaunchStudio();
-              pollNow(true);
-            };
-          });
+          projSel.value = currentWs || projects[0].path;
+          projSel.title = currentWs || projects[0].path;
         }
+        projSel.classList.toggle("is-default", !currentWs || currentWs === state.hostWorkspace);
 
-        // Model generation columns
+        // 2. Model select (grouped by generation)
         const models = state.models || [];
-        const effModel = state.selectedModel || defs.model || "";
-        $("pickedModelLabel").textContent = state.selectedModel ? state.selectedModel : ("默认 · " + (defs.model || "config.toml"));
-        const groupsEl = $("modelGroups");
-        if (models.length === 0) {
-          groupsEl.innerHTML = '<div style="font-size:12px;color:var(--soft);padding:6px 0;">正在读取本地可用模型…</div>';
-        } else {
+        const modelSel = $("modelSelect");
+        const defModelLabel = defs.model ? `默认 (${defs.model})` : "默认 (config.toml)";
+        let modelOpts = `<option value="">${esc(defModelLabel)}</option>`;
+        if (models.length > 0) {
           const grouped = groupModelsByGen(models);
-          groupsEl.innerHTML = grouped
-            .map(([gen, items]) => `<div class="model-col">
-              <div class="model-col-head">${esc(gen)}</div>
-              ${items
-                .map((m) => {
-                  const isDef = defs.model && m.id === defs.model;
-                  const isSel = state.selectedModel ? state.selectedModel === m.id : isDef;
-                  return `<button type="button" class="choice-btn ${isSel ? "active" : ""}" data-pick-model="${esc(m.id)}" title="${esc(m.id)}">
-                    <span>${esc(m.shortName)}</span>${isDef ? '<span class="def-tag">默认</span>' : ""}
-                  </button>`;
-                })
-                .join("")}
-            </div>`)
+          modelOpts += grouped
+            .map(([gen, items]) => `<optgroup label="${esc(gen)}">${items
+              .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}${defs.model === m.id ? " · 默认" : ""}</option>`)
+              .join("")}</optgroup>`)
             .join("");
-          groupsEl.querySelectorAll("[data-pick-model]").forEach((btn) => {
-            btn.onclick = () => {
-              const id = btn.getAttribute("data-pick-model") || "";
-              state.selectedModel = (id === defs.model) ? "" : id;
-              renderLaunchStudio();
-            };
-          });
         }
+        modelSel.innerHTML = modelOpts;
+        modelSel.value = state.selectedModel || "";
+        modelSel.classList.toggle("is-default", !state.selectedModel);
 
-        // Effort grid
+        // 3. Effort select (filtered by active model)
+        const effModel = state.selectedModel || defs.model || "";
         const activeModelObj = models.find((m) => m.id === effModel) || models[0];
         const rawEfforts =
           activeModelObj && Array.isArray(activeModelObj.supportedReasoningEfforts) && activeModelObj.supportedReasoningEfforts.length
@@ -1894,37 +1909,22 @@
           state.selectedEffort = "";
         }
         const defEffort = defs.effort || activeModelObj?.defaultReasoningEffort || "";
-        const effortGrid = $("effortGrid");
-        effortGrid.innerHTML = sortedEfforts
-          .map((e) => {
-            const isDef = defEffort && e === defEffort;
-            const isSel = state.selectedEffort ? state.selectedEffort === e : isDef;
-            return `<button type="button" class="choice-btn ${isSel ? "active" : ""}" data-pick-effort="${esc(e)}">
-              <span>${esc(EFFORT_LABELS[e] || e)}</span>${isDef ? '<span class="def-tag">默认</span>' : ""}
-            </button>`;
-          })
+        const defEffortLabel = defEffort ? `默认 (${(EFFORT_LABELS[defEffort] || defEffort).split(" · ").pop()})` : "默认";
+        const effortSel = $("effortSelect");
+        effortSel.innerHTML = `<option value="">${esc(defEffortLabel)}</option>` + sortedEfforts
+          .map((e) => `<option value="${esc(e)}">${esc(EFFORT_LABELS[e] || e)}</option>`)
           .join("");
-        effortGrid.querySelectorAll("[data-pick-effort]").forEach((btn) => {
-          btn.onclick = () => {
-            const e = btn.getAttribute("data-pick-effort") || "";
-            state.selectedEffort = (e === defEffort) ? "" : e;
-            renderLaunchStudio();
-          };
-        });
+        effortSel.value = state.selectedEffort || "";
+        effortSel.classList.toggle("is-default", !state.selectedEffort);
 
-        // Tier column
+        // 4. Service tier inline micro-segment
         const defTier = defs.serviceTier || "default";
-        const tierCol = $("tierCol");
-        tierCol.innerHTML = TIER_ITEMS
-          .map((t) => {
-            const isDef = t.id === defTier;
-            const isSel = state.selectedTier ? state.selectedTier === t.id : isDef;
-            return `<button type="button" class="choice-btn ${isSel ? "active" : ""}" data-pick-tier="${esc(t.id)}">
-              <span>${esc(t.label)}</span>${isDef ? '<span class="def-tag">默认</span>' : ""}
-            </button>`;
-          })
+        const activeTier = state.selectedTier || defTier;
+        const tierSeg = $("tierSeg");
+        tierSeg.innerHTML = TIER_ITEMS
+          .map((t) => `<button type="button" class="${activeTier === t.id ? "active" : ""}" data-pick-tier="${esc(t.id)}">${esc(t.label)}</button>`)
           .join("");
-        tierCol.querySelectorAll("[data-pick-tier]").forEach((btn) => {
+        tierSeg.querySelectorAll("[data-pick-tier]").forEach((btn) => {
           btn.onclick = () => {
             const t = btn.getAttribute("data-pick-tier") || "";
             state.selectedTier = (t === defTier) ? "" : t;
@@ -2761,8 +2761,16 @@
       $("navJobs").onclick = () => switchView("jobs");
       $("navLaunch").onclick = () => { switchView("launch"); renderLaunchStudio(); };
       $("navDiff").onclick = () => switchView("diff");
-      $("heroSwitchProjBtn").onclick = () => { switchView("launch"); renderLaunchStudio(); };
-      $("heroGoLaunchBtn").onclick = () => { switchView("launch"); renderLaunchStudio(); };
+      $("heroSwitchProjBtn").onclick = () => {
+        switchView("launch");
+        renderLaunchStudio();
+        $("projectSelect").focus();
+      };
+      $("heroGoLaunchBtn").onclick = () => {
+        switchView("launch");
+        renderLaunchStudio();
+        $("rescuePromptInput").focus();
+      };
       $("heroQuickReviewBtn").onclick = () => {
         const flags = buildCommandFlags();
         sendToChat("/codex review" + (flags ? " " + flags : ""));
@@ -2802,35 +2810,64 @@
         if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
       };
 
-      $("launchReviewBtn").onclick = () => {
-        const flags = buildCommandFlags();
-        sendToChat("/codex review" + (flags ? " " + flags : ""));
-        switchView("jobs");
+      document.querySelectorAll("[data-launch-mode]").forEach((btn) => {
+        btn.onclick = () => {
+          state.launchMode = btn.getAttribute("data-launch-mode") || "rescue";
+          renderLaunchStudio();
+          $("rescuePromptInput").focus();
+        };
+      });
+
+      $("projectSelect").onchange = () => {
+        state.selectedWorkspace = $("projectSelect").value || "";
+        state.diffJobId = "";
+        state.diffLoadedForWs = "";
+        state.expandedDiffFiles.clear();
+        renderLaunchStudio();
+        pollNow(true);
       };
-      $("launchAdvBtn").onclick = () => {
-        const flags = buildCommandFlags();
-        const focus = ($("rescuePromptInput").value || "").trim();
-        sendToChat("/codex adversarial" + (flags ? " " + flags : "") + (focus ? " " + focus : ""));
-        if (focus) $("rescuePromptInput").value = "";
-        switchView("jobs");
+      $("modelSelect").onchange = () => {
+        const defs = state.lastStatus?.defaults || {};
+        const val = $("modelSelect").value || "";
+        state.selectedModel = (val === defs.model) ? "" : val;
+        renderLaunchStudio();
       };
-      const triggerRescue = () => {
+      $("effortSelect").onchange = () => {
+        const defs = state.lastStatus?.defaults || {};
+        const val = $("effortSelect").value || "";
+        state.selectedEffort = (val === defs.effort) ? "" : val;
+        renderLaunchStudio();
+      };
+      $("resetParamsBtn").onclick = () => {
+        state.selectedModel = "";
+        state.selectedEffort = "";
+        state.selectedTier = "";
+        renderLaunchStudio();
+      };
+
+      const submitLaunch = () => {
         const flags = buildCommandFlags();
         const prompt = ($("rescuePromptInput").value || "").trim();
-        if (!prompt) {
-          showToast("请先输入任务指令");
-          $("rescuePromptInput").focus();
-          return;
+        if (state.launchMode === "rescue") {
+          if (!prompt) {
+            showToast("请先输入任务指令");
+            $("rescuePromptInput").focus();
+            return;
+          }
+          sendToChat("/codex rescue" + (flags ? " " + flags : "") + " " + prompt);
+        } else if (state.launchMode === "adversarial") {
+          sendToChat("/codex adversarial" + (flags ? " " + flags : "") + (prompt ? " " + prompt : ""));
+        } else {
+          sendToChat("/codex review" + (flags ? " " + flags : "") + (prompt ? " " + prompt : ""));
         }
-        sendToChat("/codex rescue" + (flags ? " " + flags : "") + " " + prompt);
-        $("rescuePromptInput").value = "";
+        if (prompt) $("rescuePromptInput").value = "";
         switchView("jobs");
       };
-      $("launchRescueBtn").onclick = triggerRescue;
+      $("launchSubmitBtn").onclick = submitLaunch;
       $("rescuePromptInput").onkeydown = (e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
           e.preventDefault();
-          triggerRescue();
+          submitLaunch();
         }
       };
 
