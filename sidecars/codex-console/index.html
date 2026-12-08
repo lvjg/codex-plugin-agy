@@ -393,33 +393,44 @@
       gap: 8px;
     }
     .ws-picker {
+      position: relative;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       min-width: 0;
-      max-width: 100%;
-      border: none;
-      background: transparent;
-      padding: 3px 6px 3px 2px;
+      max-width: 68%;
+      padding: 2px 6px 2px 2px;
       margin-left: -2px;
       border-radius: 7px;
-      cursor: pointer;
       color: var(--ink);
       transition: background 120ms var(--ease);
     }
     .ws-picker:hover { background: var(--hover); }
-    .ws-picker-name {
+    .ws-select {
+      appearance: none;
+      -webkit-appearance: none;
+      min-width: 0;
+      max-width: 100%;
+      border: none;
+      background: transparent;
+      padding: 2px 16px 2px 0;
       font-size: 13.5px;
       font-weight: 650;
       letter-spacing: -0.018em;
+      color: var(--ink);
+      cursor: pointer;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .ws-select:focus { outline: none; }
     .ws-picker-caret {
+      position: absolute;
+      right: 5px;
       width: 12px;
       height: 12px;
       color: var(--faint);
+      pointer-events: none;
       flex-shrink: 0;
     }
     .ws-subrow {
@@ -1708,13 +1719,15 @@
     <div class="view active" id="viewJobs">
       <section class="ws-head">
         <div class="ws-top">
-          <button class="ws-picker" id="heroSwitchProjBtn" type="button" title="点击切换目标项目">
+          <div class="ws-picker" id="heroPickerWrap" title="切换工作区项目">
             <span class="status-dot" id="wsStatusDot"></span>
-            <span class="ws-picker-name" id="heroWsName">未选择工作区</span>
+            <select class="ws-select" id="heroProjectSelect" aria-label="切换目标项目">
+              <option value="">未选择工作区</option>
+            </select>
             <svg class="ws-picker-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4.5 6.5 8 10l3.5-3.5"/>
             </svg>
-          </button>
+          </div>
 
           <button class="switch-btn" id="stopGateSwitch" type="button" aria-pressed="false" title="开启后结束前由 Codex 自动审查未提交改动">
             <span>Stop 门禁</span>
@@ -2117,9 +2130,26 @@
           $("navDiffBadge").textContent = String(data.workingTree.filesCount);
         }
 
-        $("heroWsName").textContent = data.workspaceName || "未发现工作区";
-        $("heroSwitchProjBtn").title = data.workspaceRoot
-          ? data.workspaceRoot + "（点击切换项目）"
+        const heroSel = $("heroProjectSelect");
+        const projects = Array.isArray(data.projects) ? data.projects : [];
+        const currentWs = state.selectedWorkspace || data.workspaceRoot || "";
+        const projSig = projects.map((p) => p.path).join("|") + "::" + (data.workspaceName || "");
+        if (heroSel.dataset.sig !== projSig) {
+          const srcLabel = { workspace: "当前", "codex-bridge": "历史", "codex-config": "CLI" };
+          if (projects.length === 0) {
+            heroSel.innerHTML = `<option value="">${esc(data.workspaceName || "未发现工作区")}</option>`;
+          } else {
+            heroSel.innerHTML = projects
+              .map((p) => `<option value="${esc(p.path)}">${esc(p.name)}${p.source && p.source !== "workspace" ? " · " + esc(srcLabel[p.source] || p.source) : ""}</option>`)
+              .join("");
+          }
+          heroSel.dataset.sig = projSig;
+        }
+        if (currentWs && heroSel.value !== currentWs && document.activeElement !== heroSel) {
+          heroSel.value = currentWs;
+        }
+        $("heroPickerWrap").title = data.workspaceRoot
+          ? data.workspaceRoot + "（点击原地切换项目）"
           : "点击选择项目";
 
         const defs = data.defaults || {};
@@ -3583,10 +3613,19 @@
       $("navJobs").onclick = () => switchView("jobs");
       $("navLaunch").onclick = () => { switchView("launch"); renderLaunchStudio(); };
       $("navDiff").onclick = () => switchView("diff");
-      $("heroSwitchProjBtn").onclick = () => {
-        switchView("launch");
-        renderLaunchStudio();
-        $("projectSelect").focus();
+      function selectWorkspace(nextPath) {
+        state.selectedWorkspace = nextPath || "";
+        state.diffJobId = "";
+        state.diffLoadedForWs = "";
+        state.lastDiffSummary = null;
+        state.expandedDiffFiles.clear();
+        state.inlineComposer = null;
+        if (state.activeView === "launch") renderLaunchStudio();
+        pollNow(true);
+      }
+
+      $("heroProjectSelect").onchange = () => {
+        selectWorkspace($("heroProjectSelect").value);
       };
       $("heroDefaultsBtn").onclick = () => {
         switchView("launch");
@@ -3624,13 +3663,7 @@
       });
 
       $("projectSelect").onchange = () => {
-        state.selectedWorkspace = $("projectSelect").value || "";
-        state.diffJobId = "";
-        state.diffLoadedForWs = "";
-        state.lastDiffSummary = null;
-        state.expandedDiffFiles.clear();
-        renderLaunchStudio();
-        pollNow(true);
+        selectWorkspace($("projectSelect").value);
       };
       $("modelSelect").onchange = () => {
         const defs = state.lastStatus?.defaults || {};
