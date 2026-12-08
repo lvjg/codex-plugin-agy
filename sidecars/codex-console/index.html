@@ -41,7 +41,7 @@
       --err-soft: rgba(220, 38, 38, 0.10);
       --err-border: rgba(220, 38, 38, 0.28);
 
-      --q-track: #d4d1c9;
+      --q-track: #cfccc4;
       --q-track-ring: rgba(0, 0, 0, 0.14);
       --q-ok: #16a34a;
       --q-warn: #d97706;
@@ -93,7 +93,7 @@
         --err-soft: rgba(248, 113, 113, 0.14);
         --err-border: rgba(248, 113, 113, 0.30);
 
-        --q-track: #303948;
+        --q-track: #2b3342;
         --q-track-ring: rgba(255, 255, 255, 0.14);
         --q-ok: #22c55e;
         --q-warn: #f59e0b;
@@ -196,7 +196,9 @@
     }
     .quota-pill:hover { border-color: var(--line-strong); background: var(--hover); }
     .quota-track {
-      width: 44px;
+      display: block;
+      position: relative;
+      width: 46px;
       height: 7px;
       border-radius: 999px;
       background: var(--q-track);
@@ -205,6 +207,7 @@
       flex-shrink: 0;
     }
     .quota-fill {
+      display: block;
       height: 100%;
       width: 0%;
       border-radius: 999px;
@@ -375,15 +378,13 @@
       padding: 12px 13px;
     }
 
-    /* ── Workspace Context Strip (Slim 2-Row) ── */
-    .ws-strip {
-      background: var(--card-bg);
-      border-radius: var(--radius);
-      box-shadow: var(--shadow-card);
-      padding: 9px 11px;
+    /* ── Frameless Workspace Header (Clean, No Box Stacking) ── */
+    .ws-head {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
+      padding: 0 2px 10px;
+      border-bottom: 1px solid var(--line);
     }
     .ws-top {
       display: flex;
@@ -394,13 +395,13 @@
     .ws-picker {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
       min-width: 0;
       max-width: 100%;
       border: none;
       background: transparent;
-      padding: 3px 6px 3px 3px;
-      margin-left: -3px;
+      padding: 3px 6px 3px 2px;
+      margin-left: -2px;
       border-radius: 7px;
       cursor: pointer;
       color: var(--ink);
@@ -408,9 +409,9 @@
     }
     .ws-picker:hover { background: var(--hover); }
     .ws-picker-name {
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 650;
-      letter-spacing: -0.015em;
+      letter-spacing: -0.018em;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -421,24 +422,30 @@
       color: var(--faint);
       flex-shrink: 0;
     }
-    .ws-bar {
+    .ws-subrow {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding-top: 7px;
-      border-top: 1px solid var(--line);
     }
-    .ws-meta {
-      display: flex;
+    .ws-def-btn {
+      display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       min-width: 0;
-      flex: 1;
-      font-size: 11.5px;
+      border: none;
+      background: transparent;
+      padding: 2px 5px;
+      margin-left: -5px;
+      border-radius: 5px;
+      font-size: 11px;
       color: var(--soft);
+      cursor: pointer;
+      transition: background 120ms var(--ease), color 120ms var(--ease);
     }
+    .ws-def-btn:hover { background: var(--hover); color: var(--ink-2); }
     .status-dot {
+      display: block;
       width: 7px;
       height: 7px;
       border-radius: 50%;
@@ -458,6 +465,44 @@
       color: var(--warn);
       font-weight: 600;
       flex-shrink: 0;
+    }
+
+    /* Unified Filter & Scope Strip */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 1px;
+    }
+    .kind-pills {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .kind-pill {
+      border: none;
+      background: transparent;
+      color: var(--soft);
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 120ms var(--ease);
+    }
+    .kind-pill:hover { color: var(--ink); background: var(--hover); }
+    .kind-pill.active {
+      background: var(--card-bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--line);
+    }
+    .count-note {
+      font-size: 11px;
+      color: var(--faint);
+      font-variant-numeric: tabular-nums;
+      padding-right: 2px;
     }
     /* Split Quick-Command Copy Pill & Popover */
     .cmd-wrap {
@@ -870,7 +915,22 @@
     .live-input:focus { border-color: var(--accent); }
     .live-input::placeholder { color: var(--faint); }
 
-    /* Grouped History List (Linear / macOS style) */
+    /* Date-Grouped Typography-First Task Feed */
+    .day-section {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .day-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--faint);
+      letter-spacing: 0.015em;
+      padding: 0 3px;
+    }
     .history-group {
       background: var(--card-bg);
       border-radius: var(--radius);
@@ -883,9 +943,9 @@
     .h-row-head {
       width: 100%;
       display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 10px 11px;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 11px 12px;
       border: none;
       background: transparent;
       text-align: left;
@@ -894,45 +954,48 @@
     }
     .h-row-head:hover { background: var(--hover); }
     .h-row.expanded > .h-row-head {
-      background: color-mix(in srgb, var(--well) 60%, var(--card-bg));
+      background: color-mix(in srgb, var(--well) 52%, var(--card-bg));
     }
-    .st-ico {
-      width: 26px;
-      height: 26px;
-      border-radius: 50%;
+    .st-glyph {
+      width: 16px;
+      height: 16px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      margin-top: 1.5px;
     }
-    .st-ico.completed { background: var(--ok-soft); color: var(--ok); }
-    .st-ico.failed, .st-ico.stale { background: var(--err-soft); color: var(--err); }
-    .st-ico.cancelled { background: var(--well); color: var(--soft); }
-    .st-ico svg { width: 13px; height: 13px; }
+    .st-glyph.completed { color: var(--ok); }
+    .st-glyph.failed, .st-glyph.stale { color: var(--err); }
+    .st-glyph.cancelled { color: var(--faint); }
+    .st-glyph svg { width: 14px; height: 14px; }
 
     .h-row-main {
       flex: 1;
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 4px;
-    }
-    .h-line-1 {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 8px;
+      gap: 5px;
     }
     .h-title {
       font-size: 12.5px;
-      font-weight: 560;
+      font-weight: 520;
       color: var(--ink);
+      line-height: 1.44;
       letter-spacing: -0.01em;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      flex: 1;
-      min-width: 0;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      word-break: break-word;
+    }
+    .h-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      line-height: 1.25;
     }
     .h-meta-left {
       display: flex;
@@ -941,77 +1004,75 @@
       min-width: 0;
       overflow: hidden;
       flex: 1;
-    }
-    .h-kind-tag {
-      font-size: 10.5px;
-      font-weight: 550;
-      padding: 0.5px 5.5px;
-      border-radius: 4px;
-      background: var(--well);
-      color: var(--soft);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .h-badge {
-      font-size: 10.5px;
-      font-weight: 550;
-      padding: 0.5px 6px;
-      border-radius: 999px;
-      white-space: nowrap;
-      flex-shrink: 0;
-      background: var(--well);
       color: var(--soft);
     }
-    .h-badge.ok { background: var(--ok-soft); color: var(--ok); }
-    .h-badge.warn { background: var(--warn-soft); color: var(--warn); }
-    .h-badge.err { background: var(--err-soft); color: var(--err); }
-    .h-badge.accent { background: var(--accent-soft); color: var(--accent); }
-    .h-time {
-      font-size: 11px;
+    .h-dot-sep {
       color: var(--faint);
+      opacity: 0.7;
+      user-select: none;
+    }
+    .h-kind-txt {
+      font-weight: 550;
+      white-space: nowrap;
+      color: var(--soft);
+    }
+    .h-kind-txt.review { color: var(--accent); }
+    .h-kind-txt.adv { color: var(--warn); }
+    .h-tag {
+      font-size: 10.5px;
+      font-weight: 550;
       white-space: nowrap;
       flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
     }
-    .h-line-2 {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
+    .h-tag.ok { color: var(--ok); }
+    .h-tag.warn { color: var(--warn); }
+    .h-tag.err { color: var(--err); }
+    .h-tag.accent { color: var(--accent); }
     .h-meta-note {
       font-size: 11px;
       color: var(--soft);
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    }
+    .h-foot-r {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      color: var(--faint);
     }
     .h-metrics {
       font-family: var(--mono);
       font-size: 10.5px;
       color: var(--faint);
       white-space: nowrap;
-      flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
+    }
+    .h-time {
+      font-size: 10.5px;
+      color: var(--faint);
+      white-space: nowrap;
     }
     .h-chev {
-      width: 13px;
-      height: 13px;
+      width: 12px;
+      height: 12px;
       color: var(--faint);
       flex-shrink: 0;
-      transition: transform 150ms var(--ease), color 120ms var(--ease);
+      opacity: 0.65;
+      transition: transform 150ms var(--ease), color 120ms var(--ease), opacity 120ms var(--ease);
     }
-    .h-row-head:hover .h-chev { color: var(--soft); }
+    .h-row-head:hover .h-chev { color: var(--soft); opacity: 1; }
     .h-row.expanded > .h-row-head .h-chev {
       transform: rotate(90deg);
       color: var(--ink-2);
+      opacity: 1;
     }
 
     /* Expanded Detail Drawer */
     .h-row-body {
-      padding: 10px 12px 12px;
+      padding: 11px 12px 13px 14px;
       border-top: 1px solid var(--line);
-      background: color-mix(in srgb, var(--well) 44%, var(--card-bg));
+      border-left: 2.5px solid var(--accent);
+      background: color-mix(in srgb, var(--well) 46%, var(--card-bg));
       display: flex;
       flex-direction: column;
       gap: 9px;
@@ -1571,29 +1632,16 @@
 
     <!-- VIEW 1: JOBS & MONITOR -->
     <div class="view active" id="viewJobs">
-      <section class="ws-strip">
+      <section class="ws-head">
         <div class="ws-top">
           <button class="ws-picker" id="heroSwitchProjBtn" type="button" title="点击切换目标项目">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:var(--soft);">
-              <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/>
-            </svg>
+            <span class="status-dot" id="wsStatusDot"></span>
             <span class="ws-picker-name" id="heroWsName">未选择工作区</span>
             <svg class="ws-picker-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4.5 6.5 8 10l3.5-3.5"/>
             </svg>
           </button>
-          <button class="switch-btn" id="stopGateSwitch" type="button" aria-pressed="false" title="开启后结束前由 Codex 自动审查未提交改动">
-            <span>Stop 门禁</span>
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-          </button>
-        </div>
 
-        <div class="ws-bar">
-          <div class="ws-meta">
-            <span class="status-dot" id="wsStatusDot"></span>
-            <span class="ws-meta-live" id="wsLiveText" style="display:none;"></span>
-            <span class="ws-meta-text" id="heroDefaultsText">继承 config.toml</span>
-          </div>
           <div class="cmd-wrap" id="cmdWrap">
             <div class="cmd-split" id="cmdSplit">
               <button class="cmd-main" id="heroQuickReviewBtn" type="button" title="点击复制：/codex review">
@@ -1636,13 +1684,31 @@
             </div>
           </div>
         </div>
+
+        <div class="ws-subrow">
+          <button class="ws-def-btn" id="heroDefaultsBtn" type="button" title="点击前往配置模型与参数">
+            <span class="ws-meta-live" id="wsLiveText" style="display:none;"></span>
+            <span class="ws-meta-text" id="heroDefaultsText">继承 config.toml</span>
+          </button>
+          <button class="switch-btn" id="stopGateSwitch" type="button" aria-pressed="false" title="开启后结束前由 Codex 自动审查未提交改动">
+            <span>Stop 门禁</span>
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </button>
+        </div>
       </section>
 
-      <div class="sec-head">
-        <span class="sec-title" id="jobsSecTitle">任务记录</span>
-        <div class="seg-sm" id="scopeSeg" style="display:none;">
-          <button class="active" id="tabCurrent" type="button">当前会话<span class="seg-cnt" id="cntCurrent">0</span></button>
-          <button id="tabAll" type="button">本仓库<span class="seg-cnt" id="cntAll">0</span></button>
+      <div class="filter-bar">
+        <div class="kind-pills" id="kindFilters" role="tablist">
+          <button class="kind-pill active" type="button" data-kind-filter="all">全部</button>
+          <button class="kind-pill" type="button" data-kind-filter="task">编码</button>
+          <button class="kind-pill" type="button" data-kind-filter="review">审查</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="count-note" id="jobsCountNote" style="display:none;"></span>
+          <div class="seg-sm" id="scopeSeg" style="display:none;">
+            <button class="active" id="tabCurrent" type="button">当前会话<span class="seg-cnt" id="cntCurrent">0</span></button>
+            <button id="tabAll" type="button">本仓库<span class="seg-cnt" id="cntAll">0</span></button>
+          </div>
         </div>
       </div>
 
@@ -1738,6 +1804,7 @@
         selectedWorkspace: "",
         conversationId: (window.sidecar && window.sidecar.conversationId) || "",
         scope: "current",
+        kindFilter: "all", // all | task | review
         launchMode: "rescue", // rescue | review | adversarial
         selectedModel: "",
         selectedEffort: "",
@@ -2366,33 +2433,46 @@
         </article>`;
       }
 
+      function getDateBucket(isoStr) {
+        if (!isoStr) return "更早";
+        const ts = Date.parse(isoStr);
+        if (!Number.isFinite(ts)) return "更早";
+        const now = new Date();
+        const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const startYesterday = startToday - 86400000;
+        if (ts >= startToday) return "今天";
+        if (ts >= startYesterday) return "昨天";
+        return "更早";
+      }
+
       function renderHistoryRow(job) {
         const isExpanded = state.expandedJobs.has(job.jobId);
         const headline = getJobHeadline(job);
         const kindShort = getKindShort(job);
+        const kindCls = job.kind === "review" ? (job.mode === "adversarial" ? "adv" : "review") : "";
         const icoSvg = job.status === "completed" ? ICON_OK : (job.status === "cancelled" ? ICON_STOP : ICON_ERR);
         const relTime = formatRelativeTime(job.completedAt || job.updatedAt || job.startedAt);
 
-        // Concise metadata tags on line 2
-        const metaTags = [`<span class="h-kind-tag">${esc(kindShort)}</span>`];
+        // Clean dot-separated metadata footer items (no noisy boxed chips)
+        const metaItems = [`<span class="h-kind-txt ${kindCls}">${esc(kindShort)}</span>`];
         if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
           const findings = job.structuredReview.findings;
           if (findings.length > 0) {
             const hasHigh = findings.some((f) => f.severity === "critical" || f.severity === "high");
-            metaTags.push(`<span class="h-badge ${hasHigh ? "err" : "warn"}">${findings.length} 项发现</span>`);
+            metaItems.push(`<span class="h-tag ${hasHigh ? "err" : "warn"}">${findings.length} 项发现</span>`);
           } else {
-            metaTags.push('<span class="h-badge ok">通过</span>');
+            metaItems.push('<span class="h-tag ok">通过</span>');
           }
         } else if (job.status === "failed" || job.status === "stale") {
-          metaTags.push(`<span class="h-badge err">${job.status === "stale" ? "已失活" : "失败"}</span>`);
+          metaItems.push(`<span class="h-tag err">${job.status === "stale" ? "已失活" : "失败"}</span>`);
         } else if (job.status === "cancelled") {
-          metaTags.push('<span class="h-badge">已停止</span>');
+          metaItems.push('<span class="h-tag">已停止</span>');
         }
         if (job.filesChanged && job.filesChanged.length > 0) {
-          metaTags.push(`<span class="h-meta-note">${job.filesChanged.length} 文件</span>`);
+          metaItems.push(`<span class="h-meta-note">${job.filesChanged.length} 文件</span>`);
         }
         if (job.worktreeExists) {
-          metaTags.push('<span class="h-badge accent">WT</span>');
+          metaItems.push('<span class="h-tag accent">分支</span>');
         }
 
         const metricParts = [formatDuration(job.elapsedMs)];
@@ -2507,18 +2587,18 @@
 
         return `<article class="h-row ${isExpanded ? "expanded" : ""}">
           <button type="button" class="h-row-head" data-toggle-job="${esc(job.jobId)}" aria-expanded="${isExpanded ? "true" : "false"}">
-            <span class="st-ico ${esc(job.status)}">${icoSvg}</span>
+            <span class="st-glyph ${esc(job.status)}">${icoSvg}</span>
             <span class="h-row-main">
-              <span class="h-line-1">
-                <span class="h-title" title="${esc(headline)}">${esc(headline)}</span>
-                <span class="h-time">${esc(relTime)}</span>
-              </span>
-              <span class="h-line-2">
-                <span class="h-meta-left">${metaTags.join("")}</span>
-                <span class="h-metrics">${esc(metricParts.join(" · "))}</span>
+              <span class="h-title" title="${esc(headline)}">${esc(headline)}</span>
+              <span class="h-foot">
+                <span class="h-meta-left">${metaItems.join('<span class="h-dot-sep">·</span>')}</span>
+                <span class="h-foot-r">
+                  <span class="h-metrics">${esc(metricParts.join(" · "))}</span>
+                  ${relTime ? `<span class="h-dot-sep">·</span><span class="h-time">${esc(relTime)}</span>` : ""}
+                  ${ICON_ROW_CHEV}
+                </span>
               </span>
             </span>
-            ${ICON_ROW_CHEV}
           </button>
           ${detailHtml}
         </article>`;
@@ -2550,42 +2630,62 @@
         const currentJobs = hasConv ? allJobs.filter((j) => isJobInCurrentConv(j, convId)) : [];
 
         const scopeSeg = $("scopeSeg");
+        const countNote = $("jobsCountNote");
         if (hasConv) {
           scopeSeg.style.display = "inline-flex";
+          countNote.style.display = "none";
           $("cntCurrent").textContent = String(currentJobs.length);
           $("cntAll").textContent = String(allJobs.length);
           $("tabCurrent").classList.toggle("active", state.scope === "current");
           $("tabAll").classList.toggle("active", state.scope === "all");
         } else {
           scopeSeg.style.display = "none";
+          countNote.style.display = "inline";
+          countNote.textContent = allJobs.length ? `${allJobs.length} 条` : "";
         }
 
-        const jobs = (hasConv && state.scope === "current") ? currentJobs : allJobs;
+        const scopedJobs = (hasConv && state.scope === "current") ? currentJobs : allJobs;
+        const jobs = state.kindFilter === "all"
+          ? scopedJobs
+          : scopedJobs.filter((j) => (state.kindFilter === "review" ? j.kind === "review" : j.kind !== "review"));
 
-        $("jobsSecTitle").textContent = (hasConv && state.scope === "current" ? "当前会话" : "本仓库任务") + (jobs.length ? " · " + jobs.length : "");
+        document.querySelectorAll("[data-kind-filter]").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-kind-filter") === state.kindFilter);
+        });
 
         if (jobs.length === 0) {
-          const hasRepoHistory = state.scope === "current" && hasConv && allJobs.length > 0;
+          const isFilteredEmpty = state.kindFilter !== "all" && scopedJobs.length > 0;
+          const hasRepoHistory = !isFilteredEmpty && state.scope === "current" && hasConv && allJobs.length > 0;
           container.innerHTML = `<div class="empty-state">
             <div class="empty-ico">
               <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 4.5h10M3 8h7M3 11.5h5"/>
               </svg>
             </div>
-            <div class="empty-title">${hasRepoHistory ? "当前会话暂无任务" : "暂无 Codex 任务记录"}</div>
+            <div class="empty-title">${
+              isFilteredEmpty
+                ? `暂无「${state.kindFilter === "review" ? "审查" : "编码"}」记录`
+                : (hasRepoHistory ? "当前会话暂无任务" : "暂无 Codex 任务记录")
+            }</div>
             <div class="empty-desc">${
-              hasRepoHistory
-                ? `本仓库已有 ${allJobs.length} 条历史记录，可随时切换查看。`
-                : "在左侧输入 /codex，或直接发起代码审查与编码委派。"
+              isFilteredEmpty
+                ? "切换回「全部」可查看其他类型任务。"
+                : (hasRepoHistory
+                    ? `本仓库已有 ${allJobs.length} 条历史记录，可随时切换查看。`
+                    : "复制快捷审查命令或前往「发起」配置任务。")
             }</div>
             <div class="empty-actions">
-              ${hasRepoHistory
-                ? `<button class="btn sm primary" id="emptyShowAllBtn" type="button">查看本仓库全部 (${allJobs.length})</button>
-                   <button class="btn sm" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起审查" : "复制审查命令"}</button>`
-                : `<button class="btn sm primary" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起代码审查" : "复制审查命令"}</button>
-                   <button class="btn sm" id="emptyLaunchBtn" type="button">自定义新任务</button>`}
+              ${isFilteredEmpty
+                ? `<button class="btn sm primary" id="emptyResetFilterBtn" type="button">查看全部 (${scopedJobs.length})</button>`
+                : (hasRepoHistory
+                    ? `<button class="btn sm primary" id="emptyShowAllBtn" type="button">查看本仓库全部 (${allJobs.length})</button>
+                       <button class="btn sm" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起审查" : "复制审查命令"}</button>`
+                    : `<button class="btn sm primary" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起代码审查" : "复制审查命令"}</button>
+                       <button class="btn sm" id="emptyLaunchBtn" type="button">自定义新任务</button>`)}
             </div>
           </div>`;
+          const rf = $("emptyResetFilterBtn");
+          if (rf) rf.onclick = () => { state.kindFilter = "all"; renderJobs(data, { forceRender: true }); };
           const sa = $("emptyShowAllBtn");
           if (sa) sa.onclick = () => $("tabAll").click();
           const er = $("emptyReviewBtn");
@@ -2597,20 +2697,27 @@
 
         const liveJobs = jobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
         const historyJobs = jobs.filter((j) => j.status !== "running" && j.status !== "awaiting_input");
-        const showZoneLabels = liveJobs.length > 0 && historyJobs.length > 0;
 
         let html = "";
         if (liveJobs.length > 0) {
-          html += `<div>
-            ${showZoneLabels ? `<div class="zone-label"><span>进行中</span><span>${liveJobs.length}</span></div>` : ""}
+          html += `<div class="day-section">
+            <div class="day-label"><span>进行中</span><span>${liveJobs.length}</span></div>
             <div class="live-list">${liveJobs.map(renderLiveCard).join("")}</div>
           </div>`;
         }
         if (historyJobs.length > 0) {
-          html += `<div>
-            ${showZoneLabels ? `<div class="zone-label"><span>历史记录</span><span>${historyJobs.length}</span></div>` : ""}
-            <div class="history-group">${historyJobs.map(renderHistoryRow).join("")}</div>
-          </div>`;
+          const buckets = new Map();
+          for (const j of historyJobs) {
+            const label = getDateBucket(j.completedAt || j.updatedAt || j.startedAt);
+            if (!buckets.has(label)) buckets.set(label, []);
+            buckets.get(label).push(j);
+          }
+          for (const [bucketLabel, bucketJobs] of buckets.entries()) {
+            html += `<div class="day-section">
+              <div class="day-label"><span>${esc(bucketLabel)}</span><span>${bucketJobs.length}</span></div>
+              <div class="history-group">${bucketJobs.map(renderHistoryRow).join("")}</div>
+            </div>`;
+          }
         }
 
         container.innerHTML = html;
@@ -3061,6 +3168,17 @@
         renderLaunchStudio();
         $("projectSelect").focus();
       };
+      $("heroDefaultsBtn").onclick = () => {
+        switchView("launch");
+        renderLaunchStudio();
+        $("modelSelect").focus();
+      };
+      document.querySelectorAll("[data-kind-filter]").forEach((btn) => {
+        btn.onclick = () => {
+          state.kindFilter = btn.getAttribute("data-kind-filter") || "all";
+          if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
+        };
+      });
       const closeCmdMenu = () => {
         $("cmdMenu").classList.remove("open");
         $("cmdMenuBtn").setAttribute("aria-expanded", "false");
