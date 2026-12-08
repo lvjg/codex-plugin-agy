@@ -110,6 +110,100 @@ function runGitSync(cwd, args, maxBuffer = 2 * 1024 * 1024) {
   }
 }
 
+function cleanNativeThreadName(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  s = s.replace(/^Codex Bridge Task:\s*/i, "").trim();
+  return s;
+}
+
+const sessionIndexCache = {
+  path: "",
+  mtimeMs: 0,
+  size: 0,
+  titles: new Map()
+};
+
+export function readCodexSessionTitles(codexConfigPath = undefined) {
+  const codexDir = codexConfigPath
+    ? path.dirname(codexConfigPath)
+    : (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+  const indexPath = path.join(codexDir, "session_index.jsonl");
+  try {
+    const stat = fs.statSync(indexPath);
+    if (
+      sessionIndexCache.path === indexPath &&
+      sessionIndexCache.mtimeMs === stat.mtimeMs &&
+      sessionIndexCache.size === stat.size
+    ) {
+      return sessionIndexCache.titles;
+    }
+    const raw = fs.readFileSync(indexPath, "utf8");
+    const titles = new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const obj = JSON.parse(line);
+        const id = typeof obj?.id === "string" ? obj.id.trim() : "";
+        const name = cleanNativeThreadName(obj?.thread_name);
+        if (id && name) {
+          titles.set(id, name);
+        }
+      } catch {
+        // Skip malformed JSONL line.
+      }
+    }
+    sessionIndexCache.path = indexPath;
+    sessionIndexCache.mtimeMs = stat.mtimeMs;
+    sessionIndexCache.size = stat.size;
+    sessionIndexCache.titles = titles;
+    return titles;
+  } catch {
+    return new Map();
+  }
+}
+
+export function computeWorkingTreeSummary(targetDir) {
+  if (!targetDir || !fs.existsSync(targetDir)) {
+    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+  }
+  const check = runGitSync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
+  if (!check.ok || check.stdout.trim() !== "true") {
+    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+  }
+  const hasHead = runGitSync(targetDir, ["rev-parse", "--verify", "HEAD"]).ok;
+  const stRes = runGitSync(targetDir, ["status", "--porcelain=v1", "-uall"]);
+  const filePaths = [];
+  for (const rawLine of (stRes.stdout || "").split(/\r?\n/)) {
+    if (!rawLine || rawLine.length < 4) continue;
+    let fp = rawLine.slice(3).trim();
+    if (fp.includes(" -> ")) fp = fp.split(" -> ").pop().trim();
+    if (fp.startsWith('"') && fp.endsWith('"')) {
+      try { fp = JSON.parse(fp); } catch {}
+    }
+    if (fp) filePaths.push(fp);
+  }
+  let added = 0;
+  let deleted = 0;
+  if (filePaths.length > 0) {
+    const numRes = runGitSync(targetDir, hasHead ? ["diff", "HEAD", "--numstat"] : ["diff", "--numstat"]);
+    for (const line of (numRes.stdout || "").split(/\r?\n/)) {
+      if (!line) continue;
+      const parts = line.split("\t");
+      if (parts.length < 3) continue;
+      if (parts[0] !== "-") added += Number.parseInt(parts[0], 10) || 0;
+      if (parts[1] !== "-") deleted += Number.parseInt(parts[1], 10) || 0;
+    }
+  }
+  return {
+    isGit: true,
+    filesCount: filePaths.length,
+    added,
+    deleted,
+    sampleFiles: filePaths.slice(0, 4)
+  };
+}
+
 export function computeGitDiffSummary(targetDir) {
   if (!targetDir || !fs.existsSync(targetDir)) {
     return { ok: false, isGit: false, error: "Target directory not found.", summary: { files: 0, added: 0, deleted: 0 }, files: [] };
@@ -398,6 +492,7 @@ export function createConsoleApi(options = {}) {
         version: probed.version,
         auth: probed.auth,
         quota: probed.rateLimits,
+        workingTree: { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] },
         jobs: [],
         activeCount: 0,
         sameWorkspaceActiveCount: 0,
@@ -407,6 +502,8 @@ export function createConsoleApi(options = {}) {
 
     const config = getConfig(workspaceRoot);
     const nowMs = Date.now();
+    const sessionTitles = readCodexSessionTitles(codexConfigPath);
+    const workingTree = computeWorkingTreeSummary(workspaceRoot);
     const rawJobs = listJobs(workspaceRoot).map((j) => normalizePersistedJob(j));
     const jobs = rawJobs
       .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
@@ -418,8 +515,10 @@ export function createConsoleApi(options = {}) {
             ? j.elapsedMs
             : Math.max(0, endMs - startMs);
         const worktreeExists = Boolean(j.worktreePath && fs.existsSync(j.worktreePath));
+        const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
         return {
           ...j,
+          threadName: nativeName || null,
           elapsedMs,
           worktreeExists,
           isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId)
@@ -451,6 +550,7 @@ export function createConsoleApi(options = {}) {
       version: probed.version,
       auth: probed.auth,
       quota: probed.rateLimits,
+      workingTree,
       jobs,
       activeCount: conversationId
         ? activeJobs.filter((j) => j.conversationId === conversationId).length

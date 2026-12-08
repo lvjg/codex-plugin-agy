@@ -404,6 +404,7 @@ export class CodexJobManager {
       kind: live.kind,
       mode: live.mode ?? null,
       title: live.title ?? null,
+      threadName: live.capture?.threadName ?? live.threadName ?? null,
       prompt: live.prompt ?? null,
       focus: live.focus ?? null,
       model: live.model ?? null,
@@ -642,8 +643,7 @@ export class CodexJobManager {
           cwd: stateWorkspaceRoot,
           limit: 10,
           sortKey: "updated_at",
-          sourceKinds: ["appServer"],
-          searchTerm: TASK_THREAD_PREFIX
+          sourceKinds: ["appServer"]
         });
         const candidates = listed?.data ?? listed?.threads ?? [];
         const available = candidates.find((t) => t?.id && !t.ephemeral && !client.hasActiveCapture(t.id));
@@ -762,8 +762,7 @@ export class CodexJobManager {
         model: args.model,
         sandbox,
         approvalPolicy,
-        ephemeral,
-        threadName: buildThreadName(prompt)
+        ephemeral
       });
     } catch (err) {
       rollbackWorktree();
@@ -1075,6 +1074,7 @@ export class CodexJobManager {
 
     const finalizePromise = entry.capture.completion.then((state) => {
       live.turnId = state.turnId ?? live.turnId;
+      live.threadName = state.threadName ?? live.threadName ?? null;
       live.completedAt = new Date().toISOString();
       live.updatedAt = live.completedAt;
       live.reviewText = state.reviewText || "";

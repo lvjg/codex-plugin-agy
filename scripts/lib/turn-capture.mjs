@@ -51,6 +51,12 @@ export function registerThread(state, threadId, options = {}) {
   if (label) {
     state.threadLabels.set(threadId, label);
   }
+  const explicitName = typeof (options.threadName ?? options.name) === "string"
+    ? String(options.threadName ?? options.name).trim()
+    : "";
+  if (explicitName && (threadId === state.threadId || threadId === state.rootThreadId)) {
+    state.threadName = explicitName;
+  }
   if (isNew && typeof state.onThreadRegistered === "function") {
     state.onThreadRegistered(threadId);
   }
@@ -357,6 +363,7 @@ export function createTurnCaptureState(threadId, options = {}) {
   return {
     threadId,
     rootThreadId: threadId,
+    threadName: null,
     threadIds: new Set([threadId]),
     threadLabels: new Map(),
     turnId: null,
@@ -455,6 +462,9 @@ export function applyTurnNotification(state, message) {
       registerThread(state, message.params?.threadId, {
         threadName: message.params?.threadName ?? null
       });
+      if (typeof state.onProgress === "function") {
+        state.onProgress({ phase: state.phase, message: "" });
+      }
       break;
 
     case "turn/started":

@@ -467,148 +467,208 @@
       flex-shrink: 0;
     }
 
-    /* Unified Filter & Scope Strip */
-    .filter-bar {
+    /* ── Direction A: Workspace Changes Card, Actionable Inbox, Collapsible Native Sessions ── */
+    .changes-card {
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .changes-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 0 1px;
     }
-    .kind-pills {
-      display: inline-flex;
+    .changes-title-row {
+      display: flex;
       align-items: center;
-      gap: 2px;
-    }
-    .kind-pill {
-      border: none;
-      background: transparent;
-      color: var(--soft);
-      padding: 3px 8px;
-      border-radius: 6px;
-      font-size: 11.5px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 120ms var(--ease);
-    }
-    .kind-pill:hover { color: var(--ink); background: var(--hover); }
-    .kind-pill.active {
-      background: var(--card-bg);
-      color: var(--ink);
+      gap: 6px;
+      font-size: 12.5px;
       font-weight: 600;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--line);
+      color: var(--ink);
     }
-    .count-note {
+    .changes-count {
       font-size: 11px;
-      color: var(--faint);
+      font-weight: 550;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
       font-variant-numeric: tabular-nums;
-      padding-right: 2px;
     }
-    /* Split Quick-Command Copy Pill & Popover */
-    .cmd-wrap {
-      position: relative;
-      flex-shrink: 0;
-    }
-    .cmd-split {
-      display: inline-flex;
-      align-items: stretch;
-      border-radius: 7px;
-      border: 1px solid var(--line);
-      background: var(--well);
-      overflow: hidden;
-      transition: border-color 140ms var(--ease), background 140ms var(--ease);
-    }
-    .cmd-split:hover { border-color: var(--line-strong); }
-    .cmd-split.copied {
-      border-color: var(--ok-border);
-      background: var(--ok-soft);
-    }
-    .cmd-main, .cmd-caret {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border: none;
-      background: transparent;
-      color: var(--ink-2);
-      cursor: pointer;
-      transition: background 120ms var(--ease), color 120ms var(--ease);
-    }
-    .cmd-main {
-      gap: 5px;
-      padding: 4px 8px;
-      font-size: 11.5px;
-      font-weight: 550;
-      white-space: nowrap;
-    }
-    .cmd-caret {
-      width: 22px;
-      border-left: 1px solid var(--line);
-      color: var(--soft);
-    }
-    .cmd-main:hover, .cmd-caret:hover {
-      background: var(--hover);
-      color: var(--ink);
-    }
-    .cmd-split.copied .cmd-main { color: var(--ok); }
-    .cmd-split.copied .cmd-caret { border-left-color: var(--ok-border); color: var(--ok); }
-
-    .cmd-menu {
-      display: none;
-      position: absolute;
-      top: calc(100% + 6px);
-      right: 0;
-      width: 248px;
-      padding: 4px;
-      border-radius: 10px;
-      background: var(--card-bg);
-      border: 1px solid var(--line-strong);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
-      z-index: 40;
-    }
-    .cmd-menu.open { display: flex; flex-direction: column; gap: 2px; }
-    .cmd-menu-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      width: 100%;
-      border: none;
-      background: transparent;
-      border-radius: 7px;
-      padding: 7px 8px;
-      text-align: left;
-      cursor: pointer;
-      transition: background 110ms var(--ease);
-    }
-    .cmd-menu-item:hover { background: var(--hover); }
-    .cmd-menu-l { min-width: 0; flex: 1; }
-    .cmd-menu-title {
-      font-size: 12px;
-      font-weight: 550;
-      color: var(--ink);
-      line-height: 1.3;
-    }
-    .cmd-menu-code {
-      margin-top: 2px;
+    .changes-files {
       font-family: var(--mono);
-      font-size: 10.5px;
+      font-size: 11px;
       color: var(--soft);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .cmd-menu-ico {
-      color: var(--faint);
+    .changes-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-top: 2px;
+    }
+    .changes-clean {
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .changes-clean-l {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--soft);
+    }
+    .changes-clean-l strong {
+      color: var(--ink-2);
+      font-weight: 560;
+    }
+    .link-btn {
+      border: none;
+      background: transparent;
+      padding: 2px 5px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--accent);
+      cursor: pointer;
+      white-space: nowrap;
       flex-shrink: 0;
-      display: inline-flex;
     }
-    .cmd-menu-item:hover .cmd-menu-ico { color: var(--ink-2); }
-    .cmd-menu-sep {
-      height: 1px;
-      background: var(--line);
-      margin: 3px 6px;
-    }
+    .link-btn:hover { background: var(--accent-soft); }
 
+    /* Actionable Inbox Cards */
+    .inbox-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .inbox-card {
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+      border-left: 3px solid var(--accent);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .inbox-card.warn { border-left-color: var(--warn); }
+    .inbox-card.err { border-left-color: var(--err); }
+    .inbox-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .inbox-head-l {
+      min-width: 0;
+      flex: 1;
+    }
+    .inbox-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--soft);
+      margin-bottom: 2px;
+    }
+    .inbox-kicker.warn { color: var(--warn); }
+    .inbox-kicker.err { color: var(--err); }
+    .inbox-kicker.accent { color: var(--accent); }
+    .inbox-title {
+      font-size: 12.5px;
+      font-weight: 560;
+      color: var(--ink);
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .dismiss-btn {
+      border: none;
+      background: transparent;
+      color: var(--faint);
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .dismiss-btn:hover { background: var(--hover); color: var(--ink-2); }
+
+    /* Collapsible Recent Codex Sessions */
+    .sessions-fold {
+      display: flex;
+      flex-direction: column;
+    }
+    .sessions-fold > summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 4px;
+      cursor: pointer;
+      list-style: none;
+      user-select: none;
+      border-radius: 7px;
+      transition: background 120ms var(--ease);
+    }
+    .sessions-fold > summary::-webkit-details-marker { display: none; }
+    .sessions-fold > summary:hover { background: var(--hover); }
+    .sessions-sum-l {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--soft);
+    }
+    .sessions-fold > summary .chev {
+      width: 12px;
+      height: 12px;
+      color: var(--faint);
+      transition: transform 140ms var(--ease);
+    }
+    .sessions-fold[open] > summary .chev { transform: rotate(90deg); }
+    .sessions-cnt {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--faint);
+      font-variant-numeric: tabular-nums;
+    }
+    .sessions-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 2px 7px;
+    }
+    .sessions-empty {
+      padding: 14px 12px;
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--soft);
+      background: var(--card-bg);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-card);
+    }
     .seg-cnt {
       font-family: var(--mono);
       font-size: 10px;
@@ -1627,8 +1687,8 @@
     <div class="nav-bar">
       <div class="nav-tabs" role="tablist">
         <button class="nav-tab active" id="navJobs" type="button" role="tab">
-          <span>任务</span>
-          <span class="nav-badge" id="navJobsBadge">0</span>
+          <span>总览</span>
+          <span class="nav-badge" id="navJobsBadge" style="display:none;">0</span>
         </button>
         <button class="nav-tab" id="navLaunch" type="button" role="tab">
           <span>发起</span>
@@ -1644,7 +1704,7 @@
   <main class="canvas">
     <div class="alert" id="alertBar"></div>
 
-    <!-- VIEW 1: JOBS & MONITOR -->
+    <!-- VIEW 1: OVERVIEW (LIVE + INBOX + CHANGES + COLLAPSIBLE SESSIONS) -->
     <div class="view active" id="viewJobs">
       <section class="ws-head">
         <div class="ws-top">
@@ -1656,47 +1716,10 @@
             </svg>
           </button>
 
-          <div class="cmd-wrap" id="cmdWrap">
-            <div class="cmd-split" id="cmdSplit">
-              <button class="cmd-main" id="heroQuickReviewBtn" type="button" title="直接启动 Codex 后台代码审查">
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 3.1a.8.8 0 0 1 1.2-.68l7.6 4.4a.8.8 0 0 1 0 1.38l-7.6 4.4A.8.8 0 0 1 4.2 11.9V3.1Z"/></svg>
-                <span>发起审查</span>
-              </button>
-              <button class="cmd-caret" id="cmdMenuBtn" type="button" aria-label="更多发起选项" aria-expanded="false" title="更多发起选项">
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
-              </button>
-            </div>
-            <div class="cmd-menu" id="cmdMenu" role="menu">
-              <button class="cmd-menu-item" type="button" data-quick-cmd="review">
-                <div class="cmd-menu-l">
-                  <div class="cmd-menu-title">标准代码审查</div>
-                  <div class="cmd-menu-code" id="menuPreviewReview">直接审查当前工作区未提交改动</div>
-                </div>
-                <span class="cmd-menu-ico">
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M4.2 3.1a.8.8 0 0 1 1.2-.68l7.6 4.4a.8.8 0 0 1 0 1.38l-7.6 4.4A.8.8 0 0 1 4.2 11.9V3.1Z"/></svg>
-                </span>
-              </button>
-              <button class="cmd-menu-item" type="button" data-quick-cmd="adversarial">
-                <div class="cmd-menu-l">
-                  <div class="cmd-menu-title">对抗式审查</div>
-                  <div class="cmd-menu-code" id="menuPreviewAdv">深度挑战边界条件与实现缺陷</div>
-                </div>
-                <span class="cmd-menu-ico">
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M4.2 3.1a.8.8 0 0 1 1.2-.68l7.6 4.4a.8.8 0 0 1 0 1.38l-7.6 4.4A.8.8 0 0 1 4.2 11.9V3.1Z"/></svg>
-                </span>
-              </button>
-              <div class="cmd-menu-sep"></div>
-              <button class="cmd-menu-item" type="button" id="heroGoLaunchBtn">
-                <div class="cmd-menu-l">
-                  <div class="cmd-menu-title">自定义任务与参数…</div>
-                  <div class="cmd-menu-code">配置指令、模型与思考深度</div>
-                </div>
-                <span class="cmd-menu-ico">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
-                </span>
-              </button>
-            </div>
-          </div>
+          <button class="switch-btn" id="stopGateSwitch" type="button" aria-pressed="false" title="开启后结束前由 Codex 自动审查未提交改动">
+            <span>Stop 门禁</span>
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </button>
         </div>
 
         <div class="ws-subrow">
@@ -1704,27 +1727,8 @@
             <span class="ws-meta-live" id="wsLiveText" style="display:none;"></span>
             <span class="ws-meta-text" id="heroDefaultsText">继承 config.toml</span>
           </button>
-          <button class="switch-btn" id="stopGateSwitch" type="button" aria-pressed="false" title="开启后结束前由 Codex 自动审查未提交改动">
-            <span>Stop 门禁</span>
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-          </button>
         </div>
       </section>
-
-      <div class="filter-bar">
-        <div class="kind-pills" id="kindFilters" role="tablist">
-          <button class="kind-pill active" type="button" data-kind-filter="all">全部</button>
-          <button class="kind-pill" type="button" data-kind-filter="task">编码</button>
-          <button class="kind-pill" type="button" data-kind-filter="review">审查</button>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="count-note" id="jobsCountNote" style="display:none;"></span>
-          <div class="seg-sm" id="scopeSeg" style="display:none;">
-            <button class="active" id="tabCurrent" type="button">当前会话<span class="seg-cnt" id="cntCurrent">0</span></button>
-            <button id="tabAll" type="button">本仓库<span class="seg-cnt" id="cntAll">0</span></button>
-          </div>
-        </div>
-      </div>
 
       <section class="jobs-stack" id="jobsList"></section>
     </div>
@@ -1817,8 +1821,10 @@
         hostWorkspace: "",
         selectedWorkspace: "",
         conversationId: (window.sidecar && window.sidecar.conversationId) || "",
-        scope: "current",
-        kindFilter: "all", // all | task | review
+        scope: "all", // all | current (used inside Recent Sessions drawer)
+        sessionsMode: "threads", // threads | all
+        sessionsOpen: false,
+        dismissedInbox: new Set(),
         launchMode: "rescue", // rescue | review | adversarial
         selectedModel: "",
         selectedEffort: "",
@@ -1827,6 +1833,7 @@
         lastStatus: null,
         diffJobId: "",
         diffLoadedForWs: "",
+        lastDiffSummary: null,
         expandedJobs: new Set(),
         expandedTimelines: new Set(),
         expandedLogs: new Set(),
@@ -2096,8 +2103,19 @@
         }
 
         const badge = $("navJobsBadge");
-        badge.textContent = String(activeCount > 0 ? activeCount : (data.jobs || []).length);
-        badge.classList.toggle("live", activeCount > 0);
+        const inboxItems = collectInboxItems(data.jobs || []);
+        const badgeNum = activeCount > 0 ? activeCount : inboxItems.length;
+        if (badgeNum > 0) {
+          badge.style.display = "inline-flex";
+          badge.textContent = String(badgeNum);
+          badge.classList.toggle("live", activeCount > 0);
+        } else {
+          badge.style.display = "none";
+        }
+
+        if (data.workingTree && typeof data.workingTree.filesCount === "number") {
+          $("navDiffBadge").textContent = String(data.workingTree.filesCount);
+        }
 
         $("heroWsName").textContent = data.workspaceName || "未发现工作区";
         $("heroSwitchProjBtn").title = data.workspaceRoot
@@ -2115,19 +2133,10 @@
           const tLabel = TIER_ITEMS.find((t) => t.id === defs.serviceTier)?.label || defs.serviceTier;
           parts.push(tLabel);
         }
-        $("heroDefaultsText").textContent = parts.length > 0 ? parts.join(" · ") : "继承 config.toml";
+        $("heroDefaultsText").textContent = parts.length > 0 ? "默认 " + parts.join(" · ") : "继承 config.toml";
 
         const gateOn = Boolean(data.config && data.config.stopReviewGate);
         $("stopGateSwitch").setAttribute("aria-pressed", gateOn ? "true" : "false");
-        updateQuickCommandPreviews();
-      }
-
-      function updateQuickCommandPreviews() {
-        const wsName = state.lastStatus?.workspaceName || "当前工作区";
-        const modelHint = state.selectedModel ? ` · ${state.selectedModel}` : "";
-        $("heroQuickReviewBtn").title = `立即对 ${wsName} 启动 Codex 代码审查${modelHint}`;
-        $("menuPreviewReview").textContent = `审查 ${wsName} 未提交改动${modelHint}`;
-        $("menuPreviewAdv").textContent = `深度挑战边界与实现缺陷${modelHint}`;
       }
 
       /* ── Launch Studio Rendering ── */
@@ -2167,9 +2176,17 @@
         }
         const activeProj = projects.find((p) => p.path === currentWs);
         const wsLabel = activeProj ? activeProj.name : (data.workspaceName || "当前工作区");
-        $("composerCmdPreview").textContent = `在 ${wsLabel} 后台运行 · ⌘↵ 发送`;
+        const wt = data.workingTree;
+        let footHint = `在 ${wsLabel} 后台运行 · ⌘↵ 发送`;
+        if (state.launchMode === "review" || state.launchMode === "adversarial") {
+          if (wt && wt.isGit && wt.filesCount > 0) {
+            footHint = `将审查 ${wt.filesCount} 个未提交改动 (+${wt.added} -${wt.deleted})`;
+          } else if (wt && wt.isGit) {
+            footHint = "工作区无未提交改动（将对比默认分支）";
+          }
+        }
+        $("composerCmdPreview").textContent = footHint;
         $("composerCmdPreview").title = currentWs || "";
-        updateQuickCommandPreviews();
 
         const hasOverrides = Boolean(state.selectedModel || state.selectedEffort || state.selectedTier);
         $("resetParamsBtn").style.display = hasOverrides ? "inline-flex" : "none";
@@ -2301,6 +2318,9 @@
 
       function getJobHeadline(job) {
         const isLive = job.status === "running" || job.status === "awaiting_input";
+        const fromNative = cleanHeadline(job.threadName);
+        if (fromNative) return fromNative;
+
         const fromTitle = cleanHeadline(job.title);
         if (fromTitle) return fromTitle;
 
@@ -2326,6 +2346,176 @@
         if (fromEv) return fromEv;
 
         return job.jobId;
+      }
+
+      function collectInboxItems(jobs) {
+        const items = [];
+        const now = Date.now();
+        const ONE_DAY = 24 * 60 * 60 * 1000;
+        for (const j of jobs) {
+          if (j.status === "running" || j.status === "awaiting_input") continue;
+          if (state.dismissedInbox.has(j.jobId)) continue;
+          if (j.worktreeExists) {
+            items.push({ kind: "worktree", job: j });
+            continue;
+          }
+          if (j.status === "completed" && j.structuredReview && Array.isArray(j.structuredReview.findings) && j.structuredReview.findings.length > 0) {
+            items.push({ kind: "findings", job: j });
+            continue;
+          }
+          if (j.status === "failed" || j.status === "stale") {
+            const ts = Date.parse(j.completedAt || j.updatedAt || j.startedAt || "");
+            if (Number.isFinite(ts) && now - ts <= ONE_DAY) {
+              items.push({ kind: "failed", job: j });
+            }
+          }
+        }
+        return items.slice(0, 5);
+      }
+
+      function renderInboxCard(item) {
+        const job = item.job;
+        const headline = getJobHeadline(job);
+        const relTime = formatRelativeTime(job.completedAt || job.updatedAt || job.startedAt);
+        const dismissBtn = `<button type="button" class="dismiss-btn" data-dismiss-inbox="${esc(job.jobId)}" title="暂时隐藏此待办">${ICON_ERR}</button>`;
+
+        if (item.kind === "worktree") {
+          const confirming = state.confirmCleanupJobId === job.jobId;
+          return `<article class="inbox-card">
+            <div class="inbox-head">
+              <div class="inbox-head-l">
+                <div class="inbox-kicker accent">待处理分支${relTime ? " · " + esc(relTime) : ""}</div>
+                <div class="inbox-title">${esc(headline)}</div>
+              </div>
+              ${dismissBtn}
+            </div>
+            <div class="wt-branch">${ICON_BRANCH}<span>${esc(job.branchName || "隔离 Worktree")}</span></div>
+            <div class="action-grid">
+              <button class="btn xs" data-wt-diff="${esc(job.jobId)}" type="button">查看 Diff</button>
+              <button class="btn xs soft" data-wt-merge="${esc(job.jobId)}" type="button">合并回主分支</button>
+              ${confirming
+                ? `<button class="btn xs danger" data-wt-clean-confirm="${esc(job.jobId)}" type="button">确认删除</button><button class="btn xs ghost" data-wt-clean-cancel="${esc(job.jobId)}" type="button">取消</button>`
+                : `<button class="btn xs danger" data-wt-clean="${esc(job.jobId)}" type="button">清理</button>`}
+            </div>
+          </article>`;
+        }
+
+        if (item.kind === "findings") {
+          const rev = job.structuredReview;
+          const findings = rev.findings;
+          const selectedSet = state.selectedFindings.get(job.jobId) || new Set(findings.map((_, i) => i));
+          state.selectedFindings.set(job.jobId, selectedSet);
+          const hasHigh = findings.some((f) => f.severity === "critical" || f.severity === "high");
+          return `<article class="inbox-card ${hasHigh ? "err" : "warn"}">
+            <div class="inbox-head">
+              <div class="inbox-head-l">
+                <div class="inbox-kicker ${hasHigh ? "err" : "warn"}">待修复审查发现 · ${findings.length} 项${relTime ? " · " + esc(relTime) : ""}</div>
+                <div class="inbox-title">${esc(rev.summary || headline)}</div>
+              </div>
+              ${dismissBtn}
+            </div>
+            <div class="findings-bar">
+              <span>已选 ${selectedSet.size} / ${findings.length} 项</span>
+              <button class="btn xs ghost" data-toggle-findings="${esc(job.jobId)}" type="button">${selectedSet.size === findings.length ? "取消全选" : "全选"}</button>
+            </div>
+            <div class="findings-list">${findings
+              .map((f, i) => {
+                const loc = f.file ? f.file + (f.line_start ? ":" + f.line_start : "") : "";
+                return `<div class="finding">
+                  <div class="finding-top">
+                    <input type="checkbox" data-finding-cb="${esc(job.jobId)}" data-finding-idx="${i}" ${selectedSet.has(i) ? "checked" : ""} />
+                    <div class="finding-main">
+                      <div class="finding-title-row">
+                        <span class="sev ${esc(f.severity || "low")}">${esc(f.severity || "info")}</span>
+                        <strong>${esc(f.title || "")}</strong>
+                        ${loc ? `<span class="file-pill" data-copy="${esc(loc)}" title="点击复制位置">${esc(loc)}</span>` : ""}
+                      </div>
+                      ${f.recommendation ? `<div class="finding-body">${esc(f.recommendation)}</div>` : ""}
+                    </div>
+                  </div>
+                </div>`;
+              })
+              .join("")}</div>
+            <div class="action-grid">
+              <button class="btn xs primary" data-fix-agy="${esc(job.jobId)}" type="button">交给 Antigravity 修复</button>
+              <button class="btn xs" data-fix-codex="${esc(job.jobId)}" type="button">交给 Codex 修复</button>
+            </div>
+          </article>`;
+        }
+
+        return `<article class="inbox-card err">
+          <div class="inbox-head">
+            <div class="inbox-head-l">
+              <div class="inbox-kicker err">${job.status === "stale" ? "任务已失活" : "执行失败"}${relTime ? " · " + esc(relTime) : ""}</div>
+              <div class="inbox-title">${esc(headline)}</div>
+            </div>
+            ${dismissBtn}
+          </div>
+          ${job.error ? `<div class="error-box">${esc(job.error)}</div>` : ""}
+          <div class="action-grid">
+            <button class="btn xs" data-retry-job="${esc(job.jobId)}" type="button">重试</button>
+          </div>
+        </article>`;
+      }
+
+      function renderWorkingTreeCard(wt) {
+        const eff = wt || state.lastDiffSummary;
+        if (!eff) {
+          return `<div class="changes-clean">
+            <div class="changes-clean-l"><span>正在检测工作区改动…</span></div>
+            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起新任务 ›</button>
+          </div>`;
+        }
+        if (!eff.isGit) {
+          return `<div class="changes-clean">
+            <div class="changes-clean-l"><span>当前目录非 Git 仓库</span></div>
+            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起新任务 ›</button>
+          </div>`;
+        }
+        if (eff.filesCount === 0) {
+          return `<div class="changes-clean">
+            <div class="changes-clean-l">
+              <span class="st-glyph completed" style="margin-top:0;">${ICON_OK}</span>
+              <span><strong>工作区干净</strong> · 暂无未提交改动</span>
+            </div>
+            <button type="button" class="link-btn" id="cleanGoLaunchBtn">发起新任务 ›</button>
+          </div>`;
+        }
+        const previewNames = (eff.sampleFiles || []).map((f) => String(f).split("/").pop()).filter(Boolean);
+        const more = eff.filesCount > previewNames.length ? ` 等 ${eff.filesCount} 个文件` : "";
+        return `<section class="changes-card">
+          <div class="changes-top">
+            <div class="changes-title-row">
+              <span>未提交改动</span>
+              <span class="changes-count">${eff.filesCount} 文件</span>
+            </div>
+            <div class="diff-nums" style="font-size:11.5px;">
+              <span class="stat-add">+${eff.added || 0}</span>
+              <span class="stat-del">-${eff.deleted || 0}</span>
+            </div>
+          </div>
+          ${previewNames.length ? `<div class="changes-files" title="${esc((eff.sampleFiles || []).join("\n"))}">${esc(previewNames.join(" · ") + more)}</div>` : ""}
+          <div class="changes-actions">
+            <button class="btn xs primary" data-start-review="standard" type="button">审查改动</button>
+            <button class="btn xs" data-start-review="adversarial" type="button">对抗审查</button>
+            <button class="btn xs ghost" id="changesOpenDiffBtn" type="button">查看 Diff</button>
+          </div>
+        </section>`;
+      }
+
+      function groupSessionsByThread(historyJobs) {
+        const byThread = new Map();
+        for (const j of historyJobs) {
+          if (j.ephemeral || !j.threadId) continue;
+          const existing = byThread.get(j.threadId);
+          if (!existing) {
+            byThread.set(j.threadId, { ...j, turnsCount: 1 });
+          } else {
+            existing.turnsCount += 1;
+            if (!existing.threadName && j.threadName) existing.threadName = j.threadName;
+          }
+        }
+        return [...byThread.values()];
       }
 
       function renderStepper(events, jobId, fallbackLiveText) {
@@ -2452,6 +2642,9 @@
 
         // Clean dot-separated metadata footer items (no noisy boxed chips)
         const metaItems = [`<span class="h-kind-txt ${kindCls}">${esc(kindShort)}</span>`];
+        if (job.turnsCount && job.turnsCount > 1) {
+          metaItems.push(`<span class="h-meta-note">${job.turnsCount} 轮</span>`);
+        }
         if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
           const findings = job.structuredReview.findings;
           if (findings.length > 0) {
@@ -2646,108 +2839,152 @@
         const allJobs = Array.isArray(data.jobs) ? data.jobs : [];
         const convId = syncConversationId();
         const hasConv = Boolean(convId);
-        const currentJobs = hasConv ? allJobs.filter((j) => isJobInCurrentConv(j, convId)) : [];
 
-        const scopeSeg = $("scopeSeg");
-        const countNote = $("jobsCountNote");
-        if (hasConv) {
-          scopeSeg.style.display = "inline-flex";
-          countNote.style.display = "none";
-          $("cntCurrent").textContent = String(currentJobs.length);
-          $("cntAll").textContent = String(allJobs.length);
-          $("tabCurrent").classList.toggle("active", state.scope === "current");
-          $("tabAll").classList.toggle("active", state.scope === "all");
-        } else {
-          scopeSeg.style.display = "none";
-          countNote.style.display = "inline";
-          countNote.textContent = allJobs.length ? `${allJobs.length} 条` : "";
-        }
-
-        const scopedJobs = (hasConv && state.scope === "current") ? currentJobs : allJobs;
-        const jobs = state.kindFilter === "all"
-          ? scopedJobs
-          : scopedJobs.filter((j) => (state.kindFilter === "review" ? j.kind === "review" : j.kind !== "review"));
-
-        document.querySelectorAll("[data-kind-filter]").forEach((btn) => {
-          btn.classList.toggle("active", btn.getAttribute("data-kind-filter") === state.kindFilter);
-        });
-
-        if (jobs.length === 0) {
-          const isFilteredEmpty = state.kindFilter !== "all" && scopedJobs.length > 0;
-          const hasRepoHistory = !isFilteredEmpty && state.scope === "current" && hasConv && allJobs.length > 0;
-          container.innerHTML = `<div class="empty-state">
-            <div class="empty-ico">
-              <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 4.5h10M3 8h7M3 11.5h5"/>
-              </svg>
-            </div>
-            <div class="empty-title">${
-              isFilteredEmpty
-                ? `暂无「${state.kindFilter === "review" ? "审查" : "编码"}」记录`
-                : (hasRepoHistory ? "当前会话暂无任务" : "暂无 Codex 任务记录")
-            }</div>
-            <div class="empty-desc">${
-              isFilteredEmpty
-                ? "切换回「全部」可查看其他类型任务。"
-                : (hasRepoHistory
-                    ? `本仓库已有 ${allJobs.length} 条历史记录，可随时切换查看。`
-                    : "复制快捷审查命令或前往「发起」配置任务。")
-            }</div>
-            <div class="empty-actions">
-              ${isFilteredEmpty
-                ? `<button class="btn sm primary" id="emptyResetFilterBtn" type="button">查看全部 (${scopedJobs.length})</button>`
-                : (hasRepoHistory
-                    ? `<button class="btn sm primary" id="emptyShowAllBtn" type="button">查看本仓库全部 (${allJobs.length})</button>
-                       <button class="btn sm" id="emptyReviewBtn" type="button">发起审查</button>`
-                    : `<button class="btn sm primary" id="emptyReviewBtn" type="button">发起代码审查</button>
-                       <button class="btn sm" id="emptyLaunchBtn" type="button">自定义新任务</button>`)}
-            </div>
-          </div>`;
-          const rf = $("emptyResetFilterBtn");
-          if (rf) rf.onclick = () => { state.kindFilter = "all"; renderJobs(data, { forceRender: true }); };
-          const sa = $("emptyShowAllBtn");
-          if (sa) sa.onclick = () => $("tabAll").click();
-          const er = $("emptyReviewBtn");
-          if (er) er.onclick = () => $("heroQuickReviewBtn").click();
-          const el = $("emptyLaunchBtn");
-          if (el) el.onclick = () => switchView("launch");
-          return;
-        }
-
-        const liveJobs = jobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
-        const historyJobs = jobs.filter((j) => j.status !== "running" && j.status !== "awaiting_input");
+        const liveJobs = allJobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
+        const inboxItems = collectInboxItems(allJobs);
+        const historyAll = allJobs.filter((j) => j.status !== "running" && j.status !== "awaiting_input");
+        const scopedHistory = (hasConv && state.scope === "current")
+          ? historyAll.filter((j) => isJobInCurrentConv(j, convId))
+          : historyAll;
+        const threadSessions = groupSessionsByThread(scopedHistory);
+        const displayHistory = state.sessionsMode === "threads" ? threadSessions : scopedHistory;
+        const totalThreadCount = groupSessionsByThread(historyAll).length;
 
         let html = "";
+
+        // Zone 1: Live Spotlight (only when running or awaiting approval)
         if (liveJobs.length > 0) {
           html += `<div class="day-section">
             <div class="day-label"><span>进行中</span><span>${liveJobs.length}</span></div>
             <div class="live-list">${liveJobs.map(renderLiveCard).join("")}</div>
           </div>`;
         }
-        if (historyJobs.length > 0) {
-          const buckets = new Map();
-          for (const j of historyJobs) {
-            const label = getDateBucket(j.completedAt || j.updatedAt || j.startedAt);
-            if (!buckets.has(label)) buckets.set(label, []);
-            buckets.get(label).push(j);
+
+        // Zone 2: Actionable Inbox (only when unclosed items exist)
+        if (inboxItems.length > 0) {
+          html += `<div class="day-section">
+            <div class="day-label"><span>待处理</span><span>${inboxItems.length}</span></div>
+            <div class="inbox-list">${inboxItems.map(renderInboxCard).join("")}</div>
+          </div>`;
+        }
+
+        // Zone 3: Context-Aware Workspace Changes Card
+        html += renderWorkingTreeCard(data.workingTree);
+
+        // Zone 4: Collapsible Recent Codex Sessions (native Codex CLI titles, deduplicated by thread)
+        if (historyAll.length > 0) {
+          const curHistCount = hasConv ? historyAll.filter((j) => isJobInCurrentConv(j, convId)).length : 0;
+          const summaryLabel = state.sessionsMode === "threads" ? "最近 Codex 会话" : "最近执行记录";
+          const summaryCount = state.sessionsMode === "threads" ? totalThreadCount : historyAll.length;
+          let drawerBody = `<div class="sessions-controls">
+            <div class="seg-sm">
+              <button type="button" class="${state.sessionsMode === "threads" ? "active" : ""}" data-sess-mode="threads">会话<span class="seg-cnt">${threadSessions.length}</span></button>
+              <button type="button" class="${state.sessionsMode === "all" ? "active" : ""}" data-sess-mode="all">全部<span class="seg-cnt">${scopedHistory.length}</span></button>
+            </div>
+            ${hasConv ? `<div class="seg-sm">
+              <button type="button" class="${state.scope === "current" ? "active" : ""}" data-sess-scope="current">当前会话<span class="seg-cnt">${curHistCount}</span></button>
+              <button type="button" class="${state.scope === "all" ? "active" : ""}" data-sess-scope="all">本仓库<span class="seg-cnt">${historyAll.length}</span></button>
+            </div>` : ""}
+          </div>`;
+          if (displayHistory.length === 0) {
+            drawerBody += `<div class="sessions-empty">${
+              state.sessionsMode === "threads"
+                ? "当前范围内暂无持久化 Codex 会话（临时审查可在「全部」中查看）"
+                : "当前会话暂无历史记录"
+            }</div>`;
+          } else {
+            drawerBody += `<div class="history-group">${displayHistory.slice(0, 12).map(renderHistoryRow).join("")}</div>`;
           }
-          for (const [bucketLabel, bucketJobs] of buckets.entries()) {
-            html += `<div class="day-section">
-              <div class="day-label"><span>${esc(bucketLabel)}</span><span>${bucketJobs.length}</span></div>
-              <div class="history-group">${bucketJobs.map(renderHistoryRow).join("")}</div>
-            </div>`;
-          }
+
+          html += `<details class="sessions-fold" id="sessionsFold" ${state.sessionsOpen ? "open" : ""}>
+            <summary>
+              <span class="sessions-sum-l">${ICON_CHEV}<span>${esc(summaryLabel)}</span></span>
+              <span class="sessions-cnt">${summaryCount}</span>
+            </summary>
+            ${drawerBody}
+          </details>`;
         }
 
         container.innerHTML = html;
-        bindJobHandlers(data.workspaceRoot, jobs);
+        bindJobHandlers(data.workspaceRoot, allJobs);
+
+        const fold = $("sessionsFold");
+        if (fold) {
+          fold.ontoggle = () => {
+            state.sessionsOpen = fold.open;
+          };
+        }
+        container.querySelectorAll("[data-sess-mode]").forEach((btn) => {
+          btn.onclick = () => {
+            state.sessionsMode = btn.getAttribute("data-sess-mode") || "threads";
+            state.sessionsOpen = true;
+            renderJobs(data, { forceRender: true });
+          };
+        });
+        container.querySelectorAll("[data-sess-scope]").forEach((btn) => {
+          btn.onclick = () => {
+            state.scope = btn.getAttribute("data-sess-scope") || "all";
+            state.sessionsOpen = true;
+            renderJobs(data, { forceRender: true });
+          };
+        });
+        const cleanBtn = $("cleanGoLaunchBtn");
+        if (cleanBtn) {
+          cleanBtn.onclick = () => {
+            switchView("launch");
+            renderLaunchStudio();
+            $("rescuePromptInput").focus();
+          };
+        }
+        const diffBtn = $("changesOpenDiffBtn");
+        if (diffBtn) {
+          diffBtn.onclick = () => {
+            state.diffJobId = "";
+            switchView("diff");
+          };
+        }
+        container.querySelectorAll("[data-start-review]").forEach((btn) => {
+          btn.onclick = async () => {
+            const mode = btn.getAttribute("data-start-review") || "standard";
+            const ws = getActiveWorkspace();
+            if (!ws) return showToast("请先选择工作区");
+            const origText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = "启动中…";
+            try {
+              const d = await postBackendAction("/api/review", {
+                workspace: ws,
+                mode: mode === "adversarial" ? "adversarial" : "standard",
+                model: state.selectedModel || undefined,
+                effort: state.selectedEffort || undefined,
+                serviceTier: state.selectedTier || undefined,
+                conversationId: syncConversationId() || undefined
+              });
+              showToast(d.ok ? (mode === "adversarial" ? "已启动对抗审查" : "已启动代码审查") : (d.error || "启动失败"));
+              if (d.ok) pollNow(true);
+            } catch {
+              showToast("启动审查请求失败");
+            } finally {
+              btn.disabled = false;
+              btn.textContent = origText;
+            }
+          };
+        });
+        container.querySelectorAll("[data-dismiss-inbox]").forEach((btn) => {
+          btn.onclick = () => {
+            const jobId = btn.getAttribute("data-dismiss-inbox");
+            if (jobId) state.dismissedInbox.add(jobId);
+            renderHero(data);
+            renderJobs(data, { forceRender: true });
+          };
+        });
 
         container.querySelectorAll("[data-timeline]").forEach((el) => {
           el.scrollTop = el.scrollHeight;
         });
 
         for (const jobId of state.expandedLogs) {
-          if (jobs.some((j) => j.jobId === jobId && (j.status === "running" || j.status === "awaiting_input" || state.expandedJobs.has(j.jobId)))) {
+          if (allJobs.some((j) => j.jobId === jobId && (j.status === "running" || j.status === "awaiting_input" || state.expandedJobs.has(j.jobId)))) {
             loadLog(data.workspaceRoot, jobId);
           }
         }
@@ -3223,6 +3460,18 @@
 
           const fileCount = (d.files || []).length;
           diffBadge.textContent = String(fileCount);
+          if (d.source !== "worktree") {
+            state.lastDiffSummary = {
+              isGit: Boolean(d.isGit),
+              filesCount: fileCount,
+              added: d.summary?.added || 0,
+              deleted: d.summary?.deleted || 0,
+              sampleFiles: (d.files || []).slice(0, 4).map((f) => f.path)
+            };
+            if (state.lastStatus && !state.lastStatus.workingTree) {
+              renderJobs(state.lastStatus, { forceRender: false });
+            }
+          }
 
           if (!d.isGit) {
             stats.innerHTML = '<span style="color:var(--soft);font-weight:500;">非 Git 仓库</span>';
@@ -3344,65 +3593,6 @@
         renderLaunchStudio();
         $("modelSelect").focus();
       };
-      document.querySelectorAll("[data-kind-filter]").forEach((btn) => {
-        btn.onclick = () => {
-          state.kindFilter = btn.getAttribute("data-kind-filter") || "all";
-          if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
-        };
-      });
-      const closeCmdMenu = () => {
-        $("cmdMenu").classList.remove("open");
-        $("cmdMenuBtn").setAttribute("aria-expanded", "false");
-      };
-      $("cmdMenuBtn").onclick = (e) => {
-        e.stopPropagation();
-        updateQuickCommandPreviews();
-        const open = $("cmdMenu").classList.toggle("open");
-        $("cmdMenuBtn").setAttribute("aria-expanded", open ? "true" : "false");
-      };
-      $("heroGoLaunchBtn").onclick = () => {
-        closeCmdMenu();
-        switchView("launch");
-        renderLaunchStudio();
-        $("rescuePromptInput").focus();
-      };
-      const triggerQuickReview = async (mode) => {
-        closeCmdMenu();
-        const ws = getActiveWorkspace();
-        if (!ws) return showToast("请先选择目标工作区");
-        const mainBtn = $("heroQuickReviewBtn");
-        const origHtml = mainBtn.innerHTML;
-        mainBtn.disabled = true;
-        mainBtn.textContent = "启动中…";
-        try {
-          const d = await postBackendAction("/api/review", {
-            workspace: ws,
-            mode: mode === "adversarial" ? "adversarial" : "standard",
-            model: state.selectedModel || undefined,
-            effort: state.selectedEffort || undefined,
-            serviceTier: state.selectedTier || undefined,
-            conversationId: syncConversationId() || undefined
-          });
-          showToast(d.ok ? (mode === "adversarial" ? "已启动对抗审查" : "已启动代码审查") : (d.error || "启动审查失败"));
-          if (d.ok) {
-            state.kindFilter = "all";
-            pollNow(true);
-          }
-        } catch {
-          showToast("启动审查请求失败");
-        } finally {
-          mainBtn.disabled = false;
-          mainBtn.innerHTML = origHtml;
-        }
-      };
-      $("heroQuickReviewBtn").onclick = () => triggerQuickReview("review");
-      document.querySelectorAll("[data-quick-cmd]").forEach((btn) => {
-        btn.onclick = () => triggerQuickReview(btn.getAttribute("data-quick-cmd") || "review");
-      });
-      document.addEventListener("click", (e) => {
-        const wrap = $("cmdWrap");
-        if (wrap && !wrap.contains(e.target)) closeCmdMenu();
-      });
 
       $("refreshBtn").onclick = async () => {
         const btn = $("refreshBtn");
@@ -3425,19 +3615,6 @@
         }
       };
 
-      $("tabCurrent").onclick = () => {
-        state.scope = "current";
-        $("tabCurrent").classList.add("active");
-        $("tabAll").classList.remove("active");
-        if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
-      };
-      $("tabAll").onclick = () => {
-        state.scope = "all";
-        $("tabAll").classList.add("active");
-        $("tabCurrent").classList.remove("active");
-        if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
-      };
-
       document.querySelectorAll("[data-launch-mode]").forEach((btn) => {
         btn.onclick = () => {
           state.launchMode = btn.getAttribute("data-launch-mode") || "rescue";
@@ -3450,6 +3627,7 @@
         state.selectedWorkspace = $("projectSelect").value || "";
         state.diffJobId = "";
         state.diffLoadedForWs = "";
+        state.lastDiffSummary = null;
         state.expandedDiffFiles.clear();
         renderLaunchStudio();
         pollNow(true);
@@ -3503,7 +3681,6 @@
           if (d.ok) {
             $("rescuePromptInput").value = "";
             showToast(state.launchMode === "rescue" ? "已发起后台任务" : "已发起后台审查");
-            state.kindFilter = "all";
             switchView("jobs");
             pollNow(true);
           } else {
@@ -3550,7 +3727,6 @@
 
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
-          closeCmdMenu();
           let rerender = false;
           if (state.confirmCleanupJobId) {
             state.confirmCleanupJobId = "";

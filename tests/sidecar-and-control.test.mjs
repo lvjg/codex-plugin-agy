@@ -112,11 +112,17 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
   const repo = createTempGitRepo("codex-p2-api-", { name: "index.js", content: "export const n = 1;\n" });
   const envData = withTempPluginData("codex-p2-api-data-");
 
+  const fakeCodexDir = path.join(envData.pluginData, "codex-home");
+  fs.mkdirSync(fakeCodexDir, { recursive: true });
+  const fakeConfigPath = path.join(fakeCodexDir, "config.toml");
+  fs.writeFileSync(fakeConfigPath, 'model = "gpt-5.4"\n', "utf8");
+
   const manager = new CodexJobManager({
     pluginRoot: PLUGIN_ROOT,
-    codexBin: FAKE_CODEX
+    codexBin: FAKE_CODEX,
+    codexConfigPath: fakeConfigPath
   });
-  const api = createConsoleApi({ codexBin: FAKE_CODEX });
+  const api = createConsoleApi({ codexBin: FAKE_CODEX, codexConfigPath: fakeConfigPath });
 
   try {
     // 1. Dead-PID stale normalization in Sidecar
@@ -193,9 +199,22 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     assert.ok(directTask.jobId);
     assert.ok(directTask.threadId);
     const stAfterTask = await api.getStatus({ workspace: repo });
+    assert.equal(stAfterTask.workingTree.isGit, true);
+    assert.equal(typeof stAfterTask.workingTree.filesCount, "number");
     const persistedDirect = stAfterTask.jobs.find((j) => j.jobId === directTask.jobId);
     assert.ok(persistedDirect);
     assert.equal(persistedDirect.title, "Fix edge case in parser and run tests");
+
+    // Native Codex CLI session title enrichment from session_index.jsonl
+    const codexDir = path.dirname(fakeConfigPath);
+    fs.writeFileSync(
+      path.join(codexDir, "session_index.jsonl"),
+      JSON.stringify({ id: directTask.threadId, thread_name: "解析器边界条件修复" }) + "\n",
+      "utf8"
+    );
+    const stWithNativeTitle = await api.getStatus({ workspace: repo });
+    const enrichedDirect = stWithNativeTitle.jobs.find((j) => j.jobId === directTask.jobId);
+    assert.equal(enrichedDirect.threadName, "解析器边界条件修复");
 
     const directReview = await api.startReview({
       workspace: repo,
