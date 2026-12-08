@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
 import { runCommand } from "../scripts/lib/process.mjs";
 import { getPluginDataRoot, upsertJob } from "../scripts/lib/state-store.mjs";
-import { createConsoleApi, extractSdkParams } from "../sidecars/codex-console/server.mjs";
+import { CONSOLE_API_VERSION, createConsoleApi, extractSdkParams } from "../sidecars/codex-console/server.mjs";
 import { createTempGitRepo, getDeadPid, withTempPluginData } from "./test-helpers.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -274,6 +274,155 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     await api.close();
     await manager.close();
     fs.rmSync(repo, { recursive: true, force: true });
+    envData.restore();
+  }
+});
+
+test("Phase 3: Cross-project conversationId aggregation, clean empty state, native rename, version tag, and workspace default inheritance", async () => {
+  const repoA = createTempGitRepo("codex-p3-a-", { name: "a.js", content: "export const a = 1;\n" });
+  const repoB = createTempGitRepo("codex-p3-b-", { name: "b.js", content: "export const b = 1;\n" });
+  const envData = withTempPluginData("codex-p3-data-");
+
+  const fakeCodexDir = path.join(envData.pluginData, "codex-home");
+  fs.mkdirSync(fakeCodexDir, { recursive: true });
+  const fakeConfigPath = path.join(fakeCodexDir, "config.toml");
+  fs.writeFileSync(fakeConfigPath, 'model = "gpt-5.4"\n', "utf8");
+
+  const manager = new CodexJobManager({
+    pluginRoot: PLUGIN_ROOT,
+    codexBin: FAKE_CODEX,
+    codexConfigPath: fakeConfigPath
+  });
+  const api = createConsoleApi({ codexBin: FAKE_CODEX, codexConfigPath: fakeConfigPath });
+
+  try {
+    // 1. Seed tasks across two repos under the same conversationId + one unrelated conversation
+    const jobA = await manager.runTask({
+      cwd: repoA,
+      prompt: "task in repo A",
+      conversationId: "conv-shared"
+    });
+    const jobB = await manager.runTask({
+      cwd: repoB,
+      prompt: "task in repo B",
+      conversationId: "conv-shared"
+    });
+    await manager.runTask({
+      cwd: repoB,
+      prompt: "unrelated task",
+      conversationId: "conv-unrelated"
+    });
+
+    // 2. Clean empty state: no workspace, no hostWorkspace, fresh conversationId -> must NOT auto-grab repoA/repoB jobs
+    const cleanEmpty = await api.getStatus({ conversationId: "conv-fresh-empty" });
+    assert.equal(cleanEmpty.serverVersion, CONSOLE_API_VERSION);
+    assert.equal(cleanEmpty.workspaceRoot, null);
+    assert.deepEqual(cleanEmpty.jobs, []);
+    assert.deepEqual(cleanEmpty.conversationJobs, []);
+    assert.ok(cleanEmpty.projects.length >= 2, "Known projects remain browsable on demand");
+
+    // 3. Cross-project aggregation for conv-shared while anchored on repoA
+    const aggOnA = await api.getStatus({
+      workspace: repoA,
+      hostWorkspace: repoA,
+      conversationId: "conv-shared"
+    });
+    assert.equal(aggOnA.serverVersion, CONSOLE_API_VERSION);
+    assert.equal(aggOnA.conversationJobs.length, 2);
+    const inA = aggOnA.conversationJobs.find((j) => j.jobId === jobA.jobId);
+    const inB = aggOnA.conversationJobs.find((j) => j.jobId === jobB.jobId);
+    assert.ok(inA && inB);
+    assert.equal(inA.isCrossProject, false);
+    assert.equal(inB.isCrossProject, true);
+    assert.equal(inB.workspaceName, path.basename(repoB));
+
+    // 4. Native session rename via POST /api/rename (persistent thread -> syncedToCodex=true; ephemeral review -> local fallback)
+    const renamed = await api.renameThread({
+      workspace: repoA,
+      threadId: jobA.threadId,
+      jobId: jobA.jobId,
+      name: "重构权限校验逻辑"
+    });
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.syncedToCodex, true);
+    assert.equal(renamed.threadName, "重构权限校验逻辑");
+
+    const afterRename = await api.getStatus({ workspace: repoA, conversationId: "conv-shared" });
+    assert.equal(afterRename.jobs.find((j) => j.jobId === jobA.jobId)?.threadName, "重构权限校验逻辑");
+    assert.equal(afterRename.conversationJobs.find((j) => j.jobId === jobA.jobId)?.threadName, "重构权限校验逻辑");
+
+    const revJob = await manager.runReview({ cwd: repoA, mode: "standard", conversationId: "conv-shared" });
+    const revRenamed = await api.renameThread({
+      workspace: repoA,
+      threadId: revJob.threadId,
+      jobId: revJob.jobId,
+      name: "首轮代码审查记录"
+    });
+    assert.equal(revRenamed.ok, true);
+    assert.equal(revRenamed.syncedToCodex, false);
+    const afterRevRename = await api.getStatus({ workspace: repoA, conversationId: "conv-shared" });
+    assert.equal(afterRevRename.jobs.find((j) => j.jobId === revJob.jobId)?.threadName, "首轮代码审查记录");
+
+    // 5. Workspace defaultModel / defaultEffort / defaultServiceTier persistence & inheritance
+    const setDefs = api.updateConfig({
+      workspace: repoA,
+      defaultModel: "gpt-5.4-mini",
+      defaultEffort: "high",
+      defaultServiceTier: "priority"
+    });
+    assert.equal(setDefs.ok, true);
+    assert.equal(setDefs.config.defaultModel, "gpt-5.4-mini");
+    assert.equal(setDefs.config.defaultEffort, "high");
+    assert.equal(setDefs.config.defaultServiceTier, "priority");
+
+    const inheritedRun = await manager.runTask({
+      cwd: repoA,
+      prompt: "[ECHO_PARAMS] inherit workspace defaults"
+    });
+    const inheritedEcho = JSON.parse(inheritedRun.finalMessage);
+    assert.equal(inheritedEcho.threadModel, "gpt-5.4-mini");
+    assert.equal(inheritedEcho.turnModel, "gpt-5.4-mini");
+    assert.equal(inheritedEcho.turnEffort, "high");
+    assert.equal(inheritedEcho.turnServiceTier, "priority");
+
+    // Explicit per-call override still wins over workspace defaults
+    const overrideRun = await manager.runTask({
+      cwd: repoA,
+      prompt: "[ECHO_PARAMS] explicit override wins",
+      model: "gpt-6.2-sol",
+      effort: "low"
+    });
+    const overrideEcho = JSON.parse(overrideRun.finalMessage);
+    assert.equal(overrideEcho.turnModel, "gpt-6.2-sol");
+    assert.equal(overrideEcho.turnEffort, "low");
+    assert.equal(overrideEcho.turnServiceTier, "priority");
+
+    // Resetting workspace defaults restores null passthrough
+    const resetDefs = api.updateConfig({
+      workspace: repoA,
+      defaultModel: null,
+      defaultEffort: null,
+      defaultServiceTier: null
+    });
+    assert.equal(resetDefs.ok, true);
+    assert.equal(resetDefs.config.defaultModel, null);
+    assert.equal(resetDefs.config.defaultEffort, null);
+    assert.equal(resetDefs.config.defaultServiceTier, null);
+
+    const afterResetRun = await manager.runTask({
+      cwd: repoA,
+      prompt: "[ECHO_PARAMS] back to null defaults"
+    });
+    const afterResetEcho = JSON.parse(afterResetRun.finalMessage);
+    assert.equal(afterResetEcho.threadModel, null);
+    assert.equal(afterResetEcho.turnModel, null);
+    assert.equal(afterResetEcho.turnEffort, null);
+    assert.equal(afterResetEcho.turnServiceTier, null);
+  } finally {
+    await api.close();
+    await manager.close();
+    fs.rmSync(repoA, { recursive: true, force: true });
+    fs.rmSync(repoB, { recursive: true, force: true });
     envData.restore();
   }
 });

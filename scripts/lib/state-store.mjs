@@ -181,7 +181,10 @@ function defaultState() {
     config: {
       stopReviewGate: false,
       blockStopWhileJobsRunning: false,
-      strictStopGate: false
+      strictStopGate: false,
+      defaultModel: null,
+      defaultEffort: null,
+      defaultServiceTier: null
     },
     lastReviewedDiffHash: {},
     jobs: []
@@ -463,6 +466,75 @@ export function upsertJob(cwd, jobRecord) {
 
 export function listJobs(cwd) {
   return loadState(cwd).jobs;
+}
+
+export function listJobsByConversation(conversationId) {
+  const targetConv = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (!targetConv) {
+    return [];
+  }
+  const tracked = listTrackedWorkspaceRoots();
+  const seen = new Set();
+  const matches = [];
+  for (const entry of tracked) {
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(entry.stateFile, "utf8"));
+    } catch {
+      continue;
+    }
+    const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+    for (const rawJob of jobs) {
+      if (!rawJob || rawJob.conversationId !== targetConv) {
+        continue;
+      }
+      if (rawJob.jobId && seen.has(rawJob.jobId)) {
+        continue;
+      }
+      if (rawJob.jobId) {
+        seen.add(rawJob.jobId);
+      }
+      const normalized = normalizePersistedJob(rawJob);
+      const wsRoot = normalized.workspaceRoot || entry.workspaceRoot;
+      matches.push({
+        ...normalized,
+        workspaceRoot: wsRoot,
+        workspaceName: path.basename(wsRoot) || wsRoot
+      });
+    }
+  }
+  return matches.sort((a, b) =>
+    String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? ""))
+  );
+}
+
+export function updateThreadNameInWorkspace(cwd, { threadId = null, jobId = null, threadName }) {
+  const cleanName = typeof threadName === "string" ? threadName.trim() : "";
+  if (!cleanName || (!threadId && !jobId)) {
+    return { updatedCount: 0, matchedJobIds: [] };
+  }
+  return withStateLock(cwd, () => {
+    const state = loadState(cwd);
+    let updatedCount = 0;
+    const matchedJobIds = [];
+    const jobs = state.jobs.map((job) => {
+      const hitByThread = Boolean(threadId && job.threadId === threadId);
+      const hitByJob = Boolean(jobId && job.jobId === jobId);
+      if (!hitByThread && !hitByJob) {
+        return job;
+      }
+      updatedCount += 1;
+      matchedJobIds.push(job.jobId);
+      return {
+        ...job,
+        threadName: cleanName
+      };
+    });
+    if (updatedCount > 0) {
+      saveStateUnlocked(cwd, { ...state, jobs });
+    }
+    return { updatedCount, matchedJobIds };
+  });
 }
 
 export function getJob(cwd, jobId) {

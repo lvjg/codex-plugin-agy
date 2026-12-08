@@ -22,6 +22,7 @@ import {
   getJob,
   isJobActive,
   listJobs,
+  listJobsByConversation,
   normalizePersistedJob,
   readLogTail,
   setConfig,
@@ -29,6 +30,8 @@ import {
 } from "../../scripts/lib/state-store.mjs";
 import { canonicalizePath, resolveWorkspaceRoot } from "../../scripts/lib/workspace.mjs";
 import { removeIsolatedWorktree } from "../../scripts/lib/worktree.mjs";
+
+export const CONSOLE_API_VERSION = "2026.12.08-v2";
 
 const HTML_PATH = new URL("./index.html", import.meta.url);
 const MAX_DIFF_BYTES = 128 * 1024;
@@ -452,15 +455,32 @@ export function createConsoleApi(options = {}) {
     return inflightProbe;
   }
 
-  function resolveWorkspace(rawWorkspace, projects) {
-    const direct = normalizeWorkspaceInput(rawWorkspace);
-    if (direct) {
-      return direct;
-    }
-    if (projects.length > 0) {
-      return projects[0].path;
-    }
-    return "";
+  function enrichJobRecord(rawJob, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot }) {
+    const j = normalizePersistedJob(rawJob);
+    const startMs = j.startedAt ? Date.parse(j.startedAt) : nowMs;
+    const endMs = j.completedAt ? Date.parse(j.completedAt) : nowMs;
+    const elapsedMs =
+      typeof j.elapsedMs === "number" && Number.isFinite(j.elapsedMs) && j.completedAt
+        ? j.elapsedMs
+        : Math.max(0, endMs - startMs);
+    const worktreeExists = Boolean(j.worktreePath && fs.existsSync(j.worktreePath));
+    const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
+    const jobWs = j.workspaceRoot || primaryWorkspaceRoot || "";
+    const isCrossProject = Boolean(
+      primaryWorkspaceRoot &&
+        jobWs &&
+        canonicalizePath(jobWs) !== canonicalizePath(primaryWorkspaceRoot)
+    );
+    return {
+      ...j,
+      workspaceRoot: jobWs || null,
+      workspaceName: j.workspaceName || (jobWs ? path.basename(jobWs) || jobWs : null),
+      threadName: nativeName || null,
+      elapsedMs,
+      worktreeExists,
+      isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId),
+      isCrossProject
+    };
   }
 
   async function getStatus(params = {}) {
@@ -481,7 +501,28 @@ export function createConsoleApi(options = {}) {
         jobCount: listJobs(requestedWs).length
       });
     }
-    const workspaceRoot = resolveWorkspace(requestedWs || hostWs, projects);
+
+    const nowMs = Date.now();
+    const sessionTitles = readCodexSessionTitles(codexConfigPath);
+    const rawConvJobs = conversationId ? listJobsByConversation(conversationId) : [];
+
+    // Do NOT auto-grab unrelated projects[0] when opened without workspace and without conversation jobs.
+    const inferredConvWs = rawConvJobs[0]?.workspaceRoot ? normalizeWorkspaceInput(rawConvJobs[0].workspaceRoot) : "";
+    const workspaceRoot = requestedWs || hostWs || inferredConvWs || "";
+    const primaryWsForCrossCheck = hostWs || workspaceRoot || "";
+
+    const conversationJobs = rawConvJobs.map((j) =>
+      enrichJobRecord(j, {
+        nowMs,
+        sessionTitles,
+        conversationId,
+        primaryWorkspaceRoot: primaryWsForCrossCheck
+      })
+    );
+    const conversationActiveCount = conversationJobs.filter(
+      (j) => j.status === "running" || j.status === "awaiting_input"
+    ).length;
+
     const defaults = readTomlDefaults(codexConfigPath);
     const probed = await probeCodex(false);
 
@@ -493,7 +534,8 @@ export function createConsoleApi(options = {}) {
 
     if (!workspaceRoot) {
       return {
-        now: Math.floor(Date.now() / 1000),
+        serverVersion: CONSOLE_API_VERSION,
+        now: Math.floor(nowMs / 1000),
         workspaceRoot: null,
         workspaceName: null,
         config: null,
@@ -505,36 +547,30 @@ export function createConsoleApi(options = {}) {
         quota: probed.rateLimits,
         workingTree: { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] },
         jobs: [],
-        activeCount: 0,
+        conversationJobs,
+        conversationActiveCount,
+        activeCount: conversationActiveCount,
         sameWorkspaceActiveCount: 0,
         otherConversationWriteConflict: false
       };
     }
 
     const config = getConfig(workspaceRoot);
-    const nowMs = Date.now();
-    const sessionTitles = readCodexSessionTitles(codexConfigPath);
     const workingTree = computeWorkingTreeSummary(workspaceRoot);
     const rawJobs = listJobs(workspaceRoot).map((j) => normalizePersistedJob(j));
     const jobs = rawJobs
       .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
-      .map((j) => {
-        const startMs = j.startedAt ? Date.parse(j.startedAt) : nowMs;
-        const endMs = j.completedAt ? Date.parse(j.completedAt) : nowMs;
-        const elapsedMs =
-          typeof j.elapsedMs === "number" && Number.isFinite(j.elapsedMs) && j.completedAt
-            ? j.elapsedMs
-            : Math.max(0, endMs - startMs);
-        const worktreeExists = Boolean(j.worktreePath && fs.existsSync(j.worktreePath));
-        const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
-        return {
-          ...j,
-          threadName: nativeName || null,
-          elapsedMs,
-          worktreeExists,
-          isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId)
-        };
-      });
+      .map((j) =>
+        enrichJobRecord(
+          { ...j, workspaceRoot: j.workspaceRoot || workspaceRoot },
+          {
+            nowMs,
+            sessionTitles,
+            conversationId,
+            primaryWorkspaceRoot: workspaceRoot
+          }
+        )
+      );
 
     const activeJobs = jobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
     const sameWorkspaceActiveCount = activeJobs.length;
@@ -551,6 +587,7 @@ export function createConsoleApi(options = {}) {
     );
 
     return {
+      serverVersion: CONSOLE_API_VERSION,
       now: Math.floor(nowMs / 1000),
       workspaceRoot,
       workspaceName: path.basename(workspaceRoot) || workspaceRoot,
@@ -563,9 +600,9 @@ export function createConsoleApi(options = {}) {
       quota: probed.rateLimits,
       workingTree,
       jobs,
-      activeCount: conversationId
-        ? activeJobs.filter((j) => j.conversationId === conversationId).length
-        : sameWorkspaceActiveCount,
+      conversationJobs,
+      conversationActiveCount,
+      activeCount: conversationId ? conversationActiveCount : sameWorkspaceActiveCount,
       sameWorkspaceActiveCount,
       otherConversationWriteConflict
     };
@@ -901,6 +938,31 @@ export function createConsoleApi(options = {}) {
     }
   }
 
+  async function renameThreadAction(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    const jobId = typeof params.jobId === "string" ? params.jobId.trim() : "";
+    const name = typeof params.name === "string" ? params.name.trim() : "";
+    if (!workspaceRoot || !name || (!threadId && !jobId)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "`workspace`, `name`, and either `threadId` or `jobId` are required."
+      };
+    }
+    try {
+      const res = await getJobManager().renameThread({
+        cwd: workspaceRoot,
+        threadId: threadId || undefined,
+        jobId: jobId || undefined,
+        name
+      });
+      return { ok: true, statusCode: 200, ...res };
+    } catch (err) {
+      return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   function updateConfig(params = {}) {
     const workspaceRoot = normalizeWorkspaceInput(params.workspace);
     if (!workspaceRoot) {
@@ -912,8 +974,28 @@ export function createConsoleApi(options = {}) {
       patch.blockStopWhileJobsRunning = params.blockStopWhileJobsRunning;
     }
     if (typeof params.strictStopGate === "boolean") patch.strictStopGate = params.strictStopGate;
+    const normalizeNullableStr = (val) => {
+      if (val === null || val === "") return null;
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        return trimmed || null;
+      }
+      return undefined;
+    };
+    if (params.defaultModel !== undefined) {
+      const v = normalizeNullableStr(params.defaultModel);
+      if (v !== undefined) patch.defaultModel = v;
+    }
+    if (params.defaultEffort !== undefined) {
+      const v = normalizeNullableStr(params.defaultEffort);
+      if (v !== undefined) patch.defaultEffort = v;
+    }
+    if (params.defaultServiceTier !== undefined) {
+      const v = normalizeNullableStr(params.defaultServiceTier);
+      if (v !== undefined) patch.defaultServiceTier = v;
+    }
     if (Object.keys(patch).length === 0) {
-      return { ok: false, statusCode: 400, error: "No boolean config fields supplied." };
+      return { ok: false, statusCode: 400, error: "No valid config fields supplied." };
     }
     const config = setConfig(workspaceRoot, patch);
     return { ok: true, statusCode: 200, workspaceRoot: canonicalizePath(workspaceRoot), config };
@@ -928,6 +1010,7 @@ export function createConsoleApi(options = {}) {
     startTask: startTaskAction,
     startReview: startReviewAction,
     forkThread: forkThreadAction,
+    renameThread: renameThreadAction,
     stopJob,
     steerJob,
     respondJob,
@@ -1036,12 +1119,13 @@ async function start() {
     app.api("/api/task", async (req) => api.startTask(extractSdkParams(req)), "POST");
     app.api("/api/review", async (req) => api.startReview(extractSdkParams(req)), "POST");
     app.api("/api/fork", async (req) => api.forkThread(extractSdkParams(req)), "POST");
+    app.api("/api/rename", async (req) => api.renameThread(extractSdkParams(req)), "POST");
     app.api("/api/stop", async (req) => api.stopJob(extractSdkParams(req)), "POST");
     app.api("/api/steer", async (req) => api.steerJob(extractSdkParams(req)), "POST");
     app.api("/api/respond", async (req) => api.respondJob(extractSdkParams(req)), "POST");
     app.api("/api/worktree/cleanup", (req) => api.cleanupWorktree(extractSdkParams(req)), "POST");
     app.api("/api/config", (req) => api.updateConfig(extractSdkParams(req)), "POST");
-    app.api("/healthz", () => ({ ok: true }), "GET");
+    app.api("/healthz", () => ({ ok: true, serverVersion: CONSOLE_API_VERSION }), "GET");
     await app.run();
     return;
   }
@@ -1096,6 +1180,10 @@ async function start() {
         }
         if (pathname === "/api/fork") {
           const out = await api.forkThread(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/rename") {
+          const out = await api.renameThread(body);
           return sendJson(out.statusCode ?? 200, out);
         }
         if (pathname === "/api/stop") {

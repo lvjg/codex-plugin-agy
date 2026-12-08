@@ -25,6 +25,7 @@ import {
   normalizePersistedJob,
   readLogTail,
   setConfig,
+  updateThreadNameInWorkspace,
   upsertJob
 } from "./state-store.mjs";
 import { cancelTurn, collectTouchedFiles } from "./turn-capture.mjs";
@@ -108,6 +109,27 @@ function buildThreadName(prompt) {
   }
   const excerpt = clean.length <= 56 ? clean : `${clean.slice(0, 53)}...`;
   return `${TASK_THREAD_PREFIX}: ${excerpt}`;
+}
+
+function resolveEffectiveExecParams(workspaceRoot, args = {}) {
+  const cfg = workspaceRoot ? getConfig(workspaceRoot) : null;
+  const pick = (explicit, fallback) => {
+    if (typeof explicit === "string" && explicit.trim()) {
+      return explicit.trim();
+    }
+    if (explicit === null) {
+      return null;
+    }
+    if (typeof fallback === "string" && fallback.trim()) {
+      return fallback.trim();
+    }
+    return null;
+  };
+  return {
+    model: pick(args.model, cfg?.defaultModel),
+    effort: pick(args.effort, cfg?.defaultEffort),
+    serviceTier: pick(args.serviceTier, cfg?.defaultServiceTier)
+  };
 }
 
 function truncateReturnText(text, maxBytes = MAX_RETURN_MESSAGE_BYTES) {
@@ -707,6 +729,7 @@ export class CodexJobManager {
     const sandbox = args.sandbox === "read-only" ? "read-only" : "workspace-write";
     const approvalPolicy = args.approvalPolicy === "on-request" ? "on-request" : "never";
     const ephemeral = typeof args.ephemeral === "boolean" ? args.ephemeral : false;
+    const execParams = resolveEffectiveExecParams(workspaceRoot, args);
 
     const client = await this.#ensureClient(workspaceRoot);
     assertThreadIdle(client, args.threadId);
@@ -759,7 +782,7 @@ export class CodexJobManager {
         threadId: args.threadId,
         resumeLast: Boolean(args.resumeLast),
         conversationId: args.conversationId,
-        model: args.model,
+        model: execParams.model,
         sandbox,
         approvalPolicy,
         ephemeral
@@ -776,9 +799,9 @@ export class CodexJobManager {
       mode: sandbox,
       title: buildJobTitle(prompt),
       prompt: prompt.slice(0, 2000),
-      model: args.model ?? null,
-      effort: args.effort ?? null,
-      serviceTier: args.serviceTier ?? null,
+      model: execParams.model,
+      effort: execParams.effort,
+      serviceTier: execParams.serviceTier,
       status: "running",
       ownerPid: process.pid,
       ephemeral,
@@ -846,12 +869,12 @@ export class CodexJobManager {
       const turnStartParams = {
         threadId,
         input: buildTurnInput(prompt, validatedImages),
-        model: args.model ?? null,
-        effort: args.effort ?? null,
+        model: execParams.model,
+        effort: execParams.effort,
         outputSchema: args.outputSchema ?? null
       };
-      if (args.serviceTier) {
-        turnStartParams.serviceTier = args.serviceTier;
+      if (execParams.serviceTier) {
+        turnStartParams.serviceTier = execParams.serviceTier;
       }
       const turnRes = await client.request("turn/start", turnStartParams);
       this.#recordStartedTurnId(live, entry, turnRes);
@@ -944,11 +967,12 @@ export class CodexJobManager {
 
     const jobId = generateJobId(mode === "adversarial" ? "adv-review" : "review");
     const logPath = getJobLogPath(workspaceRoot, jobId);
+    const execParams = resolveEffectiveExecParams(workspaceRoot, args);
     const client = await this.#ensureClient(workspaceRoot);
 
     // Reviews are strictly read-only and ephemeral by default.
     const sourceThreadId = await this.#startOrResumeThread(client, workspaceRoot, {
-      model: args.model,
+      model: execParams.model,
       sandbox: "read-only",
       approvalPolicy: "never",
       ephemeral: true,
@@ -962,9 +986,9 @@ export class CodexJobManager {
       mode,
       title: args.focus ? buildJobTitle(args.focus) : (args.baseRef ? `审查相对 ${args.baseRef} 的改动` : null),
       focus: focus || null,
-      model: args.model ?? null,
-      effort: mode === "adversarial" ? (args.effort ?? null) : null,
-      serviceTier: mode === "adversarial" ? (args.serviceTier ?? null) : null,
+      model: execParams.model,
+      effort: mode === "adversarial" ? execParams.effort : null,
+      serviceTier: mode === "adversarial" ? execParams.serviceTier : null,
       status: "running",
       ownerPid: process.pid,
       ephemeral: true,
@@ -1055,12 +1079,12 @@ export class CodexJobManager {
         const reviewTurnParams = {
           threadId: sourceThreadId,
           input: buildTurnInput(prompt),
-          model: args.model ?? null,
-          effort: args.effort ?? null,
+          model: execParams.model,
+          effort: execParams.effort,
           outputSchema: schema
         };
-        if (args.serviceTier) {
-          reviewTurnParams.serviceTier = args.serviceTier;
+        if (execParams.serviceTier) {
+          reviewTurnParams.serviceTier = execParams.serviceTier;
         }
         const res = await client.request("turn/start", reviewTurnParams);
         this.#recordStartedTurnId(live, entry, res);
@@ -1493,6 +1517,7 @@ export class CodexJobManager {
     }
     const cwd = this.#resolveTargetCwd(args);
     const workspaceRoot = resolveWorkspaceRoot(cwd);
+    const execParams = resolveEffectiveExecParams(workspaceRoot, args);
     const client = await this.#ensureClient(workspaceRoot);
 
     let newThreadId;
@@ -1500,7 +1525,7 @@ export class CodexJobManager {
       const forked = await client.request("thread/fork", {
         threadId: args.threadId,
         cwd,
-        model: args.model ?? null
+        model: execParams.model
       });
       newThreadId = forked?.thread?.id ?? forked?.threadId ?? null;
     } catch (err) {
@@ -1536,6 +1561,79 @@ export class CodexJobManager {
     return {
       ok: true,
       newThreadId
+    };
+  }
+
+  async renameThread(args = {}) {
+    const name = String(args.name ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
+    if (!name) {
+      throw new Error("`name` is required.");
+    }
+    const explicitCwd = this.#resolveTargetCwd(args, { allowEmpty: true });
+    const live = this.#resolveLiveJob(args);
+    const workspaceRoot = live?.workspaceRoot ?? this.#resolveWorkspaceForJob(args.jobId ?? null, explicitCwd);
+    const persisted = args.jobId ? getJob(workspaceRoot, args.jobId) : null;
+    const threadId = (typeof args.threadId === "string" && args.threadId.trim())
+      || live?.threadId
+      || persisted?.threadId
+      || null;
+    const jobId = (typeof args.jobId === "string" && args.jobId.trim())
+      || live?.jobId
+      || null;
+
+    if (!threadId && !jobId) {
+      throw new Error("Either `threadId` or `jobId` is required to rename a session.");
+    }
+
+    let syncedToCodex = false;
+    let syncNote = null;
+    const isEphemeral = Boolean(live?.ephemeral ?? persisted?.ephemeral);
+
+    if (threadId && !isEphemeral) {
+      try {
+        const client = await this.#ensureClient(workspaceRoot);
+        await client.request("thread/name/set", {
+          threadId,
+          name
+        });
+        syncedToCodex = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isEphemeralErr = /ephemeral/i.test(msg);
+        if (!isUnsupportedMethodError(err) && !isEphemeralErr) {
+          syncNote = msg;
+        }
+      }
+    }
+
+    for (const candidate of this.liveJobs.values()) {
+      if ((threadId && candidate.threadId === threadId) || (jobId && candidate.jobId === jobId)) {
+        candidate.threadName = name;
+        if (candidate.capture) {
+          candidate.capture.threadName = name;
+        }
+      }
+    }
+
+    const persistedRes = updateThreadNameInWorkspace(workspaceRoot, {
+      threadId,
+      jobId,
+      threadName: name
+    });
+
+    if (persistedRes.updatedCount === 0 && !syncedToCodex) {
+      throw new Error(syncNote || "No matching job or thread found to rename.");
+    }
+
+    return {
+      ok: true,
+      workspaceRoot,
+      threadId,
+      jobId,
+      threadName: name,
+      syncedToCodex,
+      updatedCount: persistedRes.updatedCount,
+      note: syncNote ?? undefined
     };
   }
 
