@@ -41,6 +41,12 @@
       --err-soft: rgba(220, 38, 38, 0.10);
       --err-border: rgba(220, 38, 38, 0.28);
 
+      --q-track: #d4d1c9;
+      --q-track-ring: rgba(0, 0, 0, 0.14);
+      --q-ok: #16a34a;
+      --q-warn: #d97706;
+      --q-err: #dc2626;
+
       --code-bg: #17191e;
       --code-ink: #e4e9f0;
       --diff-add-bg: rgba(22, 163, 74, 0.13);
@@ -86,6 +92,12 @@
         --err: #f87171;
         --err-soft: rgba(248, 113, 113, 0.14);
         --err-border: rgba(248, 113, 113, 0.30);
+
+        --q-track: #303948;
+        --q-track-ring: rgba(255, 255, 255, 0.14);
+        --q-ok: #22c55e;
+        --q-warn: #f59e0b;
+        --q-err: #ef4444;
 
         --code-bg: #0c0f14;
         --code-ink: #dbe5f0;
@@ -170,7 +182,7 @@
     .quota-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
       padding: 4px 10px 4px 8px;
       border-radius: 999px;
       border: 1px solid var(--line);
@@ -184,23 +196,36 @@
     }
     .quota-pill:hover { border-color: var(--line-strong); background: var(--hover); }
     .quota-track {
-      width: 24px;
-      height: 5px;
+      width: 44px;
+      height: 7px;
       border-radius: 999px;
-      background: var(--line-strong);
+      background: var(--q-track);
+      box-shadow: inset 0 0 0 1px var(--q-track-ring);
       overflow: hidden;
+      flex-shrink: 0;
     }
     .quota-fill {
       height: 100%;
       width: 0%;
       border-radius: 999px;
-      background: var(--ok);
-      transition: width 280ms var(--ease);
+      background: var(--q-ok);
+      transition: width 280ms var(--ease), background 180ms var(--ease);
     }
-    .quota-pill.warn { border-color: var(--warn-border); color: var(--warn); background: var(--warn-soft); }
-    .quota-pill.warn .quota-fill { background: var(--warn); }
-    .quota-pill.err { border-color: var(--err-border); color: var(--err); background: var(--err-soft); }
-    .quota-pill.err .quota-fill { background: var(--err); }
+    .quota-pct {
+      font-weight: 650;
+      color: var(--ok);
+    }
+    .quota-reset {
+      color: var(--soft);
+      font-size: 11px;
+    }
+    .quota-pill.empty .quota-pct { color: var(--soft); font-weight: 500; }
+    .quota-pill.warn { border-color: var(--warn-border); background: var(--warn-soft); }
+    .quota-pill.warn .quota-fill { background: var(--q-warn); }
+    .quota-pill.warn .quota-pct { color: var(--warn); }
+    .quota-pill.err { border-color: var(--err-border); background: var(--err-soft); }
+    .quota-pill.err .quota-fill { background: var(--q-err); }
+    .quota-pill.err .quota-pct { color: var(--err); }
 
     /* Navigation Tabs */
     .nav-bar {
@@ -434,35 +459,119 @@
       font-weight: 600;
       flex-shrink: 0;
     }
-    .ws-quick {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
+    /* Split Quick-Command Copy Pill & Popover */
+    .cmd-wrap {
+      position: relative;
       flex-shrink: 0;
     }
-    .ws-act {
+    .cmd-split {
+      display: inline-flex;
+      align-items: stretch;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--well);
+      overflow: hidden;
+      transition: border-color 140ms var(--ease), background 140ms var(--ease);
+    }
+    .cmd-split:hover { border-color: var(--line-strong); }
+    .cmd-split.copied {
+      border-color: var(--ok-border);
+      background: var(--ok-soft);
+    }
+    .cmd-main, .cmd-caret {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      border: 1px solid transparent;
+      justify-content: center;
+      border: none;
       background: transparent;
       color: var(--ink-2);
+      cursor: pointer;
+      transition: background 120ms var(--ease), color 120ms var(--ease);
+    }
+    .cmd-main {
+      gap: 5px;
+      padding: 4px 8px;
       font-size: 11.5px;
       font-weight: 550;
+      white-space: nowrap;
+    }
+    .cmd-caret {
+      width: 22px;
+      border-left: 1px solid var(--line);
+      color: var(--soft);
+    }
+    .cmd-main:hover, .cmd-caret:hover {
+      background: var(--hover);
+      color: var(--ink);
+    }
+    .cmd-split.copied .cmd-main { color: var(--ok); }
+    .cmd-split.copied .cmd-caret { border-left-color: var(--ok-border); color: var(--ok); }
+
+    .cmd-menu {
+      display: none;
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      width: 248px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
+      z-index: 40;
+    }
+    .cmd-menu.open { display: flex; flex-direction: column; gap: 2px; }
+    .cmd-menu-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      border: none;
+      background: transparent;
+      border-radius: 7px;
+      padding: 7px 8px;
+      text-align: left;
       cursor: pointer;
-      transition: all 120ms var(--ease);
+      transition: background 110ms var(--ease);
     }
-    .ws-act:hover { background: var(--hover); color: var(--ink); }
-    .ws-act.accent {
-      background: var(--accent-soft);
-      color: var(--accent);
-      border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+    .cmd-menu-item:hover { background: var(--hover); }
+    .cmd-menu-l { min-width: 0; flex: 1; }
+    .cmd-menu-title {
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--ink);
+      line-height: 1.3;
     }
-    .ws-act.accent:hover {
-      background: color-mix(in srgb, var(--accent) 18%, var(--card-bg));
+    .cmd-menu-code {
+      margin-top: 2px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--soft);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
+    .cmd-menu-ico {
+      color: var(--faint);
+      flex-shrink: 0;
+      display: inline-flex;
+    }
+    .cmd-menu-item:hover .cmd-menu-ico { color: var(--ink-2); }
+    .cmd-menu-sep {
+      height: 1px;
+      background: var(--line);
+      margin: 3px 6px;
+    }
+
+    .seg-cnt {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--faint);
+      margin-left: 3px;
+      font-variant-numeric: tabular-nums;
+    }
+    .seg-sm button.active .seg-cnt { color: var(--soft); }
 
     /* Switch */
     .switch-btn {
@@ -1129,12 +1238,15 @@
       border-top: 1px solid var(--line);
       background: color-mix(in srgb, var(--well) 40%, var(--card-bg));
     }
-    .composer-hint {
+    .composer-cmd {
+      font-family: var(--mono);
       font-size: 11px;
-      color: var(--faint);
-      white-space: nowrap;
+      color: var(--soft);
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
     }
 
     /* Native-Style Grouped Parameter List */
@@ -1463,18 +1575,55 @@
             <span class="ws-meta-live" id="wsLiveText" style="display:none;"></span>
             <span class="ws-meta-text" id="heroDefaultsText">继承 config.toml</span>
           </div>
-          <div class="ws-quick">
-            <button class="ws-act accent" id="heroQuickReviewBtn" type="button" title="快速发起代码审查">审查</button>
-            <button class="ws-act" id="heroGoLaunchBtn" type="button" title="配置模型并派发任务">+ 新任务</button>
+          <div class="cmd-wrap" id="cmdWrap">
+            <div class="cmd-split" id="cmdSplit">
+              <button class="cmd-main" id="heroQuickReviewBtn" type="button" title="点击复制：/codex review">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
+                <span>复制审查</span>
+              </button>
+              <button class="cmd-caret" id="cmdMenuBtn" type="button" aria-label="更多命令" aria-expanded="false" title="更多快捷命令">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+              </button>
+            </div>
+            <div class="cmd-menu" id="cmdMenu" role="menu">
+              <button class="cmd-menu-item" type="button" data-quick-cmd="review">
+                <div class="cmd-menu-l">
+                  <div class="cmd-menu-title">标准代码审查</div>
+                  <div class="cmd-menu-code" id="menuPreviewReview">/codex review</div>
+                </div>
+                <span class="cmd-menu-ico">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
+                </span>
+              </button>
+              <button class="cmd-menu-item" type="button" data-quick-cmd="adversarial">
+                <div class="cmd-menu-l">
+                  <div class="cmd-menu-title">对抗式审查</div>
+                  <div class="cmd-menu-code" id="menuPreviewAdv">/codex adversarial</div>
+                </div>
+                <span class="cmd-menu-ico">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
+                </span>
+              </button>
+              <div class="cmd-menu-sep"></div>
+              <button class="cmd-menu-item" type="button" id="heroGoLaunchBtn">
+                <div class="cmd-menu-l">
+                  <div class="cmd-menu-title">自定义任务与参数…</div>
+                  <div class="cmd-menu-code">配置指令、模型与思考深度</div>
+                </div>
+                <span class="cmd-menu-ico">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
       <div class="sec-head">
         <span class="sec-title" id="jobsSecTitle">任务记录</span>
-        <div class="seg-sm">
-          <button class="active" id="tabCurrent" type="button">当前会话</button>
-          <button id="tabAll" type="button">本仓库</button>
+        <div class="seg-sm" id="scopeSeg" style="display:none;">
+          <button class="active" id="tabCurrent" type="button">当前会话<span class="seg-cnt" id="cntCurrent">0</span></button>
+          <button id="tabAll" type="button">本仓库<span class="seg-cnt" id="cntAll">0</span></button>
         </div>
       </div>
 
@@ -1491,8 +1640,8 @@
         </div>
         <textarea class="prompt-box" id="rescuePromptInput" placeholder="描述要交给 Codex 解决的问题、排障线索或修改目标…"></textarea>
         <div class="composer-foot">
-          <span class="composer-hint" id="composerHint">⌘ / Ctrl + Enter 发送</span>
-          <button class="btn sm primary" id="launchSubmitBtn" type="button">发送给 Codex</button>
+          <span class="composer-cmd" id="composerCmdPreview">/codex rescue</span>
+          <button class="btn sm primary" id="launchSubmitBtn" type="button">复制命令</button>
         </div>
       </section>
 
@@ -1618,18 +1767,40 @@
       ];
       const LAUNCH_MODES = {
         rescue: {
-          placeholder: "描述要交给 Codex 解决的问题、排障线索或修改目标…",
-          cta: "发送给 Codex"
+          placeholder: "描述要交给 Codex 解决的问题、排障线索或修改目标…（⌘/Ctrl + Enter）",
+          sendCta: "发送给 Codex",
+          copyCta: "复制任务命令"
         },
         review: {
           placeholder: "可选：补充本次代码审查的关注点（留空则审查全部未提交改动）…",
-          cta: "开始代码审查"
+          sendCta: "开始代码审查",
+          copyCta: "复制审查命令"
         },
         adversarial: {
           placeholder: "可选：指定要重点挑战的设计前提、边界条件或并发路径…",
-          cta: "开始对抗审查"
+          sendCta: "开始对抗审查",
+          copyCta: "复制对抗命令"
         }
       };
+
+      function canDirectSend() {
+        return Boolean(window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.sendMessage === "function");
+      }
+
+      function syncConversationId() {
+        const live = (window.sidecar && typeof window.sidecar.conversationId === "string")
+          ? window.sidecar.conversationId.trim()
+          : "";
+        if (live) {
+          state.conversationId = live;
+        }
+        return state.conversationId;
+      }
+
+      function isJobInCurrentConv(job, convId) {
+        if (!convId) return false;
+        return Boolean(job.conversationId === convId || job.isCurrentConversation);
+      }
 
       function esc(str) {
         return String(str ?? "")
@@ -1657,14 +1828,49 @@
         }
       }
 
-      async function sendToChat(message) {
-        if (window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.sendMessage === "function") {
+      async function sendToChat(message, { feedbackEl = null } = {}) {
+        if (canDirectSend()) {
           await window.sidecar.agent.sendMessage(message);
           showToast("已发送到当前对话");
           return true;
         }
-        await copyText(message, "指令（请粘贴发送）");
+        try {
+          await navigator.clipboard.writeText(message);
+          const shortCmd = message.length > 42 ? message.slice(0, 42) + "…" : message;
+          showToast("已复制：" + shortCmd);
+        } catch {
+          showToast(message.slice(0, 48));
+        }
+        if (feedbackEl) {
+          flashCopiedState(feedbackEl);
+        }
         return false;
+      }
+
+      function flashCopiedState(el) {
+        clearTimeout(el._copyTimer);
+        if (el.id === "cmdSplit") {
+          const mainBtn = $("heroQuickReviewBtn");
+          if (!el._origHtml) el._origHtml = mainBtn.innerHTML;
+          el.classList.add("copied");
+          mainBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg><span>已复制</span>`;
+          el._copyTimer = setTimeout(() => {
+            el.classList.remove("copied");
+            mainBtn.innerHTML = el._origHtml;
+          }, 1600);
+          return;
+        }
+        if (!el._origHtml) el._origHtml = el.innerHTML;
+        el.classList.add("ok");
+        el.classList.remove("primary");
+        el.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg><span>已复制，去对话框粘贴</span>`;
+        el._copyTimer = setTimeout(() => {
+          el.classList.remove("ok");
+          el.classList.add("primary");
+          el.innerHTML = el._origHtml;
+          delete el._origHtml;
+          renderLaunchStudio();
+        }, 1600);
       }
 
       function switchView(viewName) {
@@ -1733,24 +1939,26 @@
         const text = $("quotaText");
         pill.className = "quota-pill";
         if (!quota || (!quota.primary && !quota.secondary)) {
+          pill.classList.add("empty");
           fill.style.width = "0%";
-          text.textContent = "额度 --";
+          text.innerHTML = '<span class="quota-pct">额度 --</span>';
           pill.title = "点击查询 Codex 实时剩余额度";
           return;
         }
         const win = quota.primary || quota.secondary;
-        const rem = Math.max(0, Math.min(100, win.remainingPercent));
+        const rem = Math.max(0, Math.min(100, Math.round(win.remainingPercent)));
+        const used = typeof win.usedPercent === "number" ? Math.round(win.usedPercent) : (100 - rem);
         const reset = formatResetCountdown(win.resetsAt);
         fill.style.width = rem + "%";
-        text.textContent = rem + "%" + (reset ? " · " + reset : "");
-        if (quota.spendControlReached || rem <= 5) pill.classList.add("err");
-        else if (rem <= 20) pill.classList.add("warn");
+        text.innerHTML = `<span class="quota-pct">${rem}%</span>${reset ? `<span class="quota-reset"> · ${esc(reset)}</span>` : ""}`;
+        if (quota.spendControlReached || rem <= 15) pill.classList.add("err");
+        else if (rem <= 40) pill.classList.add("warn");
 
         const hints = [];
-        if (quota.planType) hints.push("套餐: " + quota.planType);
-        hints.push("剩余额度: " + rem + "%");
+        hints.push(`剩余 ${rem}%（已用 ${used}%）`);
         if (reset) hints.push(reset + " 后重置");
-        if (quota.resetCreditsAvailable > 0) hints.push("免费重置次数: " + quota.resetCreditsAvailable);
+        if (quota.planType) hints.push("套餐: " + quota.planType);
+        if (quota.resetCreditsAvailable > 0) hints.push("免费重置: " + quota.resetCreditsAvailable + " 次");
         if (quota.credits && quota.credits.balance) hints.push("余额: " + quota.credits.balance);
         hints.push("点击刷新");
         pill.title = hints.join(" · ");
@@ -1823,6 +2031,16 @@
 
         const gateOn = Boolean(data.config && data.config.stopReviewGate);
         $("stopGateSwitch").setAttribute("aria-pressed", gateOn ? "true" : "false");
+        updateQuickCommandPreviews();
+      }
+
+      function updateQuickCommandPreviews() {
+        const flags = buildCommandFlags();
+        const revCmd = "/codex review" + (flags ? " " + flags : "");
+        const advCmd = "/codex adversarial" + (flags ? " " + flags : "");
+        $("heroQuickReviewBtn").title = (canDirectSend() ? "点击发送：" : "点击复制：") + revCmd;
+        $("menuPreviewReview").textContent = revCmd;
+        $("menuPreviewAdv").textContent = advCmd;
       }
 
       /* ── Launch Studio Rendering ── */
@@ -1856,7 +2074,19 @@
           btn.classList.toggle("active", btn.getAttribute("data-launch-mode") === state.launchMode);
         });
         $("rescuePromptInput").placeholder = modeMeta.placeholder;
-        $("launchSubmitBtn").textContent = modeMeta.cta;
+        const submitBtn = $("launchSubmitBtn");
+        if (!submitBtn._origHtml) {
+          const direct = canDirectSend();
+          submitBtn.innerHTML = direct
+            ? esc(modeMeta.sendCta)
+            : ICON_COPY + `<span>${esc(modeMeta.copyCta)}</span>`;
+        }
+        const cmdPrefix = (state.launchMode === "review" ? "/codex review" : (state.launchMode === "adversarial" ? "/codex adversarial" : "/codex rescue"));
+        const flagsStr = buildCommandFlags();
+        const previewCmd = cmdPrefix + (flagsStr ? " " + flagsStr : "");
+        $("composerCmdPreview").textContent = previewCmd;
+        $("composerCmdPreview").title = previewCmd;
+        updateQuickCommandPreviews();
 
         const hasOverrides = Boolean(state.selectedModel || state.selectedEffort || state.selectedTier);
         $("resetParamsBtn").style.display = hasOverrides ? "inline-flex" : "none";
@@ -2264,12 +2494,24 @@
         }
 
         const allJobs = Array.isArray(data.jobs) ? data.jobs : [];
-        const hasConv = Boolean(state.conversationId);
-        const jobs = (state.scope === "current" && hasConv)
-          ? allJobs.filter((j) => j.isCurrentConversation)
-          : allJobs;
+        const convId = syncConversationId();
+        const hasConv = Boolean(convId);
+        const currentJobs = hasConv ? allJobs.filter((j) => isJobInCurrentConv(j, convId)) : [];
 
-        $("jobsSecTitle").textContent = (state.scope === "current" && hasConv ? "会话任务" : "任务记录") + (jobs.length ? " · " + jobs.length : "");
+        const scopeSeg = $("scopeSeg");
+        if (hasConv) {
+          scopeSeg.style.display = "inline-flex";
+          $("cntCurrent").textContent = String(currentJobs.length);
+          $("cntAll").textContent = String(allJobs.length);
+          $("tabCurrent").classList.toggle("active", state.scope === "current");
+          $("tabAll").classList.toggle("active", state.scope === "all");
+        } else {
+          scopeSeg.style.display = "none";
+        }
+
+        const jobs = (hasConv && state.scope === "current") ? currentJobs : allJobs;
+
+        $("jobsSecTitle").textContent = (hasConv && state.scope === "current" ? "当前会话" : "本仓库任务") + (jobs.length ? " · " + jobs.length : "");
 
         if (jobs.length === 0) {
           const hasRepoHistory = state.scope === "current" && hasConv && allJobs.length > 0;
@@ -2288,8 +2530,8 @@
             <div class="empty-actions">
               ${hasRepoHistory
                 ? `<button class="btn sm primary" id="emptyShowAllBtn" type="button">查看本仓库全部 (${allJobs.length})</button>
-                   <button class="btn sm" id="emptyReviewBtn" type="button">发起审查</button>`
-                : `<button class="btn sm primary" id="emptyReviewBtn" type="button">发起代码审查</button>
+                   <button class="btn sm" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起审查" : "复制审查命令"}</button>`
+                : `<button class="btn sm primary" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起代码审查" : "复制审查命令"}</button>
                    <button class="btn sm" id="emptyLaunchBtn" type="button">自定义新任务</button>`}
             </div>
           </div>`;
@@ -2712,10 +2954,12 @@
       }
 
       async function pollNow(forceRender = false) {
+        const prevConv = state.conversationId;
+        const convId = syncConversationId();
         const ws = state.selectedWorkspace || state.hostWorkspace || "";
         const qs = [];
         if (ws) qs.push("workspace=" + encodeURIComponent(ws));
-        if (state.conversationId) qs.push("conversationId=" + encodeURIComponent(state.conversationId));
+        if (convId) qs.push("conversationId=" + encodeURIComponent(convId));
         try {
           const r = await apiFetch("/api/status" + (qs.length ? "?" + qs.join("&") : ""));
           const data = await r.json();
@@ -2726,7 +2970,7 @@
           renderQuota(data.quota);
           renderAlerts(data);
           renderHero(data);
-          renderJobs(data, { forceRender });
+          renderJobs(data, { forceRender: forceRender || prevConv !== convId });
           if (state.activeView === "launch") {
             renderLaunchStudio();
           }
@@ -2766,15 +3010,36 @@
         renderLaunchStudio();
         $("projectSelect").focus();
       };
+      const closeCmdMenu = () => {
+        $("cmdMenu").classList.remove("open");
+        $("cmdMenuBtn").setAttribute("aria-expanded", "false");
+      };
+      $("cmdMenuBtn").onclick = (e) => {
+        e.stopPropagation();
+        updateQuickCommandPreviews();
+        const open = $("cmdMenu").classList.toggle("open");
+        $("cmdMenuBtn").setAttribute("aria-expanded", open ? "true" : "false");
+      };
       $("heroGoLaunchBtn").onclick = () => {
+        closeCmdMenu();
         switchView("launch");
         renderLaunchStudio();
         $("rescuePromptInput").focus();
       };
-      $("heroQuickReviewBtn").onclick = () => {
+      const triggerQuickReview = (mode) => {
+        closeCmdMenu();
         const flags = buildCommandFlags();
-        sendToChat("/codex review" + (flags ? " " + flags : ""));
+        const base = mode === "adversarial" ? "/codex adversarial" : "/codex review";
+        sendToChat(base + (flags ? " " + flags : ""), { feedbackEl: $("cmdSplit") });
       };
+      $("heroQuickReviewBtn").onclick = () => triggerQuickReview("review");
+      document.querySelectorAll("[data-quick-cmd]").forEach((btn) => {
+        btn.onclick = () => triggerQuickReview(btn.getAttribute("data-quick-cmd") || "review");
+      });
+      document.addEventListener("click", (e) => {
+        const wrap = $("cmdWrap");
+        if (wrap && !wrap.contains(e.target)) closeCmdMenu();
+      });
 
       $("refreshBtn").onclick = async () => {
         const btn = $("refreshBtn");
@@ -2845,23 +3110,27 @@
         renderLaunchStudio();
       };
 
-      const submitLaunch = () => {
+      const submitLaunch = async () => {
         const flags = buildCommandFlags();
         const prompt = ($("rescuePromptInput").value || "").trim();
+        let cmd = "";
         if (state.launchMode === "rescue") {
           if (!prompt) {
             showToast("请先输入任务指令");
             $("rescuePromptInput").focus();
             return;
           }
-          sendToChat("/codex rescue" + (flags ? " " + flags : "") + " " + prompt);
+          cmd = "/codex rescue" + (flags ? " " + flags : "") + " " + prompt;
         } else if (state.launchMode === "adversarial") {
-          sendToChat("/codex adversarial" + (flags ? " " + flags : "") + (prompt ? " " + prompt : ""));
+          cmd = "/codex adversarial" + (flags ? " " + flags : "") + (prompt ? " " + prompt : "");
         } else {
-          sendToChat("/codex review" + (flags ? " " + flags : "") + (prompt ? " " + prompt : ""));
+          cmd = "/codex review" + (flags ? " " + flags : "") + (prompt ? " " + prompt : "");
         }
-        if (prompt) $("rescuePromptInput").value = "";
-        switchView("jobs");
+        const sentDirectly = await sendToChat(cmd, { feedbackEl: $("launchSubmitBtn") });
+        if (sentDirectly) {
+          if (prompt) $("rescuePromptInput").value = "";
+          switchView("jobs");
+        }
       };
       $("launchSubmitBtn").onclick = submitLaunch;
       $("rescuePromptInput").onkeydown = (e) => {
@@ -2896,9 +3165,12 @@
       };
 
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && state.confirmCleanupJobId) {
-          state.confirmCleanupJobId = "";
-          if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
+        if (e.key === "Escape") {
+          closeCmdMenu();
+          if (state.confirmCleanupJobId) {
+            state.confirmCleanupJobId = "";
+            if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
+          }
         }
       });
       document.addEventListener("visibilitychange", () => {
