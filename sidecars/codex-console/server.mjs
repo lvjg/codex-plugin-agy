@@ -465,12 +465,23 @@ export function createConsoleApi(options = {}) {
 
   async function getStatus(params = {}) {
     const requestedWs = normalizeWorkspaceInput(params.workspace);
+    const hostWs = normalizeWorkspaceInput(params.hostWorkspace);
     const conversationId = typeof params.conversationId === "string" ? params.conversationId.trim() : "";
+    const pinnedPaths = hostWs ? [hostWs] : [];
     const projects = listKnownProjects({
-      workspacePaths: requestedWs ? [requestedWs] : [],
+      workspacePaths: pinnedPaths,
       configPath: codexConfigPath
     });
-    const workspaceRoot = resolveWorkspace(requestedWs, projects);
+    if (requestedWs && !projects.some((p) => canonicalizePath(p.path) === canonicalizePath(requestedWs))) {
+      projects.unshift({
+        name: path.basename(requestedWs) || requestedWs,
+        path: requestedWs,
+        source: "workspace",
+        lastUsedAt: null,
+        jobCount: listJobs(requestedWs).length
+      });
+    }
+    const workspaceRoot = resolveWorkspace(requestedWs || hostWs, projects);
     const defaults = readTomlDefaults(codexConfigPath);
     const probed = await probeCodex(false);
 

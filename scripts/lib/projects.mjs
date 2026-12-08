@@ -82,7 +82,7 @@ export function listKnownProjects(options = {}) {
 
   const byCanonical = new Map();
 
-  const addCandidate = (rawPath, source, lastUsedAt = null) => {
+  const addCandidate = (rawPath, source, lastUsedAt = null, jobCount = 0) => {
     const normalized = normalizeUriOrPath(rawPath);
     if (!normalized) {
       return;
@@ -103,28 +103,32 @@ export function listKnownProjects(options = {}) {
       } else if (existing.lastUsedAt && lastUsedAt && lastUsedAt > existing.lastUsedAt) {
         existing.lastUsedAt = lastUsedAt;
       }
+      if (jobCount > (existing.jobCount || 0)) {
+        existing.jobCount = jobCount;
+      }
       return;
     }
     byCanonical.set(canonical, {
       name: path.basename(root) || root,
       path: root,
       source,
-      lastUsedAt: lastUsedAt ?? null
+      lastUsedAt: lastUsedAt ?? null,
+      jobCount: jobCount || 0
     });
   };
 
   for (const wp of workspacePaths) {
-    addCandidate(wp, "workspace", null);
+    addCandidate(wp, "workspace", null, 0);
   }
 
   if (includeState) {
     for (const entry of listTrackedWorkspaceRoots()) {
-      addCandidate(entry.workspaceRoot, "codex-bridge", entry.updatedAt ?? null);
+      addCandidate(entry.workspaceRoot, "codex-bridge", entry.updatedAt ?? null, entry.jobCount ?? 0);
     }
   }
 
   for (const cfgPath of parseCodexConfigProjects(configPath)) {
-    addCandidate(cfgPath, "codex-config", null);
+    addCandidate(cfgPath, "codex-config", null, 0);
   }
 
   return [...byCanonical.values()].sort((a, b) => {

@@ -134,6 +134,7 @@ export function listTrackedWorkspaceRoots() {
       results.push({
         workspaceRoot,
         updatedAt: newestJobAt ?? stat.mtime.toISOString(),
+        jobCount: jobs.length,
         stateFile
       });
     } catch {

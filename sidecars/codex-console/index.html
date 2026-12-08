@@ -2014,6 +2014,33 @@
         }
       }
 
+      function buildProjectOptionsHtml(projects, fallbackName) {
+        if (!Array.isArray(projects) || projects.length === 0) {
+          return `<option value="">${esc(fallbackName || "未发现工作区")}</option>`;
+        }
+        const nameCounts = new Map();
+        for (const p of projects) {
+          nameCounts.set(p.name, (nameCounts.get(p.name) || 0) + 1);
+        }
+        const labelFor = (p) => {
+          let base = p.name;
+          if ((nameCounts.get(p.name) || 0) > 1 && p.path) {
+            const parts = String(p.path).split("/").filter(Boolean);
+            const parent = parts.length >= 2 ? parts[parts.length - 2] : "";
+            if (parent) base = `${parent} / ${p.name}`;
+          }
+          const cnt = typeof p.jobCount === "number" && p.jobCount > 0 ? ` (${p.jobCount})` : "";
+          return base + cnt;
+        };
+        const wsItems = projects.filter((p) => p.source === "workspace");
+        const trackedItems = projects.filter((p) => p.source !== "workspace" && (p.jobCount > 0 || p.source === "codex-bridge"));
+        const otherItems = projects.filter((p) => p.source !== "workspace" && !(p.jobCount > 0 || p.source === "codex-bridge"));
+        const renderGroup = (label, items) => items.length
+          ? `<optgroup label="${esc(label)}">${items.map((p) => `<option value="${esc(p.path)}">${esc(labelFor(p))}</option>`).join("")}</optgroup>`
+          : "";
+        return renderGroup("当前工作区", wsItems) + renderGroup("有任务记录", trackedItems) + renderGroup("其他 Codex 项目", otherItems);
+      }
+
       function renderHero(data) {
         const activeCount = data.sameWorkspaceActiveCount || 0;
         const dot = $("wsStatusDot");
@@ -2043,24 +2070,17 @@
 
         const heroSel = $("heroProjectSelect");
         const projects = Array.isArray(data.projects) ? data.projects : [];
-        const currentWs = state.selectedWorkspace || data.workspaceRoot || "";
-        const projSig = projects.map((p) => p.path).join("|") + "::" + (data.workspaceName || "");
+        const currentWs = data.workspaceRoot || state.selectedWorkspace || "";
+        const projSig = projects.map((p) => `${p.path}:${p.source}:${p.jobCount || 0}`).join("|") + "::" + (data.workspaceName || "");
         if (heroSel.dataset.sig !== projSig) {
-          const srcLabel = { workspace: "当前", "codex-bridge": "历史", "codex-config": "CLI" };
-          if (projects.length === 0) {
-            heroSel.innerHTML = `<option value="">${esc(data.workspaceName || "未发现工作区")}</option>`;
-          } else {
-            heroSel.innerHTML = projects
-              .map((p) => `<option value="${esc(p.path)}">${esc(p.name)}${p.source && p.source !== "workspace" ? " · " + esc(srcLabel[p.source] || p.source) : ""}</option>`)
-              .join("");
-          }
+          heroSel.innerHTML = buildProjectOptionsHtml(projects, data.workspaceName);
           heroSel.dataset.sig = projSig;
         }
-        if (currentWs && heroSel.value !== currentWs && document.activeElement !== heroSel) {
+        if (currentWs && [...heroSel.options].some((o) => o.value === currentWs)) {
           heroSel.value = currentWs;
         }
         $("heroPickerWrap").title = data.workspaceRoot
-          ? data.workspaceRoot + "（点击原地切换项目）"
+          ? data.workspaceRoot + "（点击切换项目）"
           : "点击选择项目";
 
         const defs = data.defaults || {};
@@ -2134,17 +2154,11 @@
 
         // 1. Project select
         const projSel = $("projectSelect");
-        const srcLabel = { workspace: "当前", "codex-bridge": "历史", "codex-config": "CLI" };
-        if (projects.length === 0) {
-          projSel.innerHTML = `<option value="">${esc(data.workspaceName || "未发现项目")}</option>`;
-          projSel.title = data.workspaceRoot || "";
-        } else {
-          projSel.innerHTML = projects
-            .map((p) => `<option value="${esc(p.path)}" ${p.path === currentWs ? "selected" : ""}>${esc(p.name)}（${esc(srcLabel[p.source] || p.source)}）</option>`)
-            .join("");
-          projSel.value = currentWs || projects[0].path;
-          projSel.title = currentWs || projects[0].path;
+        projSel.innerHTML = buildProjectOptionsHtml(projects, data.workspaceName);
+        if (currentWs && [...projSel.options].some((o) => o.value === currentWs)) {
+          projSel.value = currentWs;
         }
+        projSel.title = currentWs || data.workspaceRoot || "";
         projSel.classList.toggle("is-default", !currentWs || currentWs === state.hostWorkspace);
 
         // 2. Model select (grouped by generation)
@@ -3225,6 +3239,7 @@
         const ws = state.selectedWorkspace || state.hostWorkspace || "";
         const qs = [];
         if (ws) qs.push("workspace=" + encodeURIComponent(ws));
+        if (state.hostWorkspace) qs.push("hostWorkspace=" + encodeURIComponent(state.hostWorkspace));
         if (convId) qs.push("conversationId=" + encodeURIComponent(convId));
         try {
           const r = await apiFetch("/api/status" + (qs.length ? "?" + qs.join("&") : ""));
@@ -3232,6 +3247,10 @@
           state.lastStatus = data;
           if (!state.selectedWorkspace && data.workspaceRoot) {
             state.selectedWorkspace = data.workspaceRoot;
+            // When opened with no active host workspace and the fallback project has history from another conversation, show it directly.
+            if (!state.hostWorkspace && (data.jobs || []).length > 0 && !(data.jobs || []).some((j) => isJobInCurrentConv(j, convId))) {
+              state.scope = "all";
+            }
           }
           renderQuota(data.quota);
           renderAlerts(data);
@@ -3272,7 +3291,10 @@
       $("navLaunch").onclick = () => { switchView("launch"); renderLaunchStudio(); };
       $("navDiff").onclick = () => switchView("diff");
       function selectWorkspace(nextPath) {
-        state.selectedWorkspace = nextPath || "";
+        const next = nextPath || "";
+        state.selectedWorkspace = next;
+        // Switching to another project should immediately display that project's tasks; returning to the host workspace restores current-conversation scope.
+        state.scope = (state.hostWorkspace && next === state.hostWorkspace) ? "current" : "all";
         state.diffJobId = "";
         state.diffLoadedForWs = "";
         state.lastDiffSummary = null;
@@ -3456,8 +3478,10 @@
           const next = Array.isArray(uris) && uris.length > 0 ? uris[0] : "";
           state.hostWorkspace = next;
           state.selectedWorkspace = next;
+          state.scope = "current";
           state.diffJobId = "";
           state.diffLoadedForWs = "";
+          state.lastDiffSummary = null;
           state.expandedDiffFiles.clear();
           pollNow(true);
         });
