@@ -733,9 +733,15 @@
     }
     .live-title {
       font-size: 13px;
-      font-weight: 650;
+      font-weight: 600;
       color: var(--ink);
       letter-spacing: -0.01em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      line-height: 1.38;
     }
     .live-tag {
       font-size: 10.5px;
@@ -909,31 +915,46 @@
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 4px;
     }
     .h-line-1 {
       display: flex;
-      align-items: center;
+      align-items: baseline;
       justify-content: space-between;
-      gap: 6px;
+      gap: 8px;
     }
-    .h-title-group {
+    .h-title {
+      font-size: 12.5px;
+      font-weight: 560;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+    .h-meta-left {
       display: flex;
       align-items: center;
       gap: 5px;
       min-width: 0;
       overflow: hidden;
+      flex: 1;
     }
-    .h-kind {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--ink);
+    .h-kind-tag {
+      font-size: 10.5px;
+      font-weight: 550;
+      padding: 0.5px 5.5px;
+      border-radius: 4px;
+      background: var(--well);
+      color: var(--soft);
       white-space: nowrap;
-      letter-spacing: -0.01em;
+      flex-shrink: 0;
     }
     .h-badge {
-      font-size: 10px;
-      font-weight: 600;
+      font-size: 10.5px;
+      font-weight: 550;
       padding: 0.5px 6px;
       border-radius: 999px;
       white-space: nowrap;
@@ -958,14 +979,12 @@
       justify-content: space-between;
       gap: 8px;
     }
-    .h-preview {
-      font-size: 11.5px;
+    .h-meta-note {
+      font-size: 11px;
       color: var(--soft);
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
-      flex: 1;
-      min-width: 0;
     }
     .h-metrics {
       font-family: var(--mono);
@@ -2191,27 +2210,57 @@
         }[t] || "步骤";
       }
 
-      function getKindLabel(job) {
+      function getKindShort(job) {
         return job.kind === "review"
-          ? (job.mode === "adversarial" ? "对抗审查" : "代码审查")
-          : (job.mode === "read-only" ? "只读分析" : "编码任务");
+          ? (job.mode === "adversarial" ? "对抗" : "审查")
+          : (job.mode === "read-only" ? "只读" : "编码");
       }
 
-      function getJobPreview(job) {
-        if (job.error) return String(job.error).replace(/\s+/g, " ").trim();
-        if (job.structuredReview && job.structuredReview.summary) {
-          return String(job.structuredReview.summary).replace(/\s+/g, " ").trim();
+      function cleanHeadline(raw) {
+        const text = String(raw || "").trim();
+        if (!text) return "";
+        const line = text
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^#+\s*/, "").replace(/^[-*]\s*/, "").replace(/\*\*/g, "").replace(/`/g, "").trim())
+          .find((l) => l && !l.startsWith("```"));
+        const flat = (line || text).replace(/\s+/g, " ").trim();
+        return flat;
+      }
+
+      function formatFilesHeadline(files) {
+        if (!Array.isArray(files) || files.length === 0) return "";
+        const names = files.map((f) => String(f).split("/").pop()).filter(Boolean);
+        if (names.length === 0) return "";
+        if (names.length === 1) return names[0];
+        return `${names[0]} 等 ${names.length} 个文件`;
+      }
+
+      function getJobHeadline(job) {
+        const isLive = job.status === "running" || job.status === "awaiting_input";
+        const fromTitle = cleanHeadline(job.title);
+        if (fromTitle) return fromTitle;
+
+        if (isLive) {
+          const fromEv = cleanHeadline(job.lastEvent);
+          if (fromEv) return fromEv;
+          return job.kind === "review" ? "审查当前工作区改动" : "正在执行 Codex 任务";
         }
-        const raw = (job.reviewText || job.finalMessage || "").trim();
-        if (raw) {
-          const firstLine = raw
-            .split(/\r?\n/)
-            .map((l) => l.replace(/^#+\s*/, "").replace(/^[-*]\s*/, "").trim())
-            .find((l) => l && !l.startsWith("```"));
-          if (firstLine) return firstLine;
-        }
-        if (job.lastEvent) return String(job.lastEvent).replace(/\s+/g, " ").trim();
-        if (job.model) return job.model + (job.effort ? " · " + job.effort : "");
+
+        const fromReviewSummary = cleanHeadline(job.structuredReview && job.structuredReview.summary);
+        if (fromReviewSummary) return fromReviewSummary;
+
+        const fromOutput = cleanHeadline(job.reviewText || job.finalMessage);
+        if (fromOutput) return fromOutput;
+
+        const fromErr = cleanHeadline(job.error);
+        if (fromErr) return fromErr;
+
+        const fromFiles = formatFilesHeadline(job.filesChanged);
+        if (fromFiles) return fromFiles;
+
+        const fromEv = cleanHeadline(job.lastEvent);
+        if (fromEv) return fromEv;
+
         return job.jobId;
       }
 
@@ -2240,7 +2289,8 @@
       }
 
       function renderLiveCard(job) {
-        const kindLabel = getKindLabel(job);
+        const headline = getJobHeadline(job);
+        const kindShort = getKindShort(job);
         const isWaiting = job.status === "awaiting_input";
         const subParts = [];
         if (job.model) subParts.push(job.model);
@@ -2297,12 +2347,12 @@
             <div class="live-head">
               <div class="live-head-l">
                 <span class="live-beacon"><span class="pulse"></span></span>
-                <div style="min-width:0;">
-                  <div class="live-title-row">
-                    <span class="live-title">${esc(kindLabel)}</span>
-                    <span class="live-tag">${isWaiting ? "待确认" : "运行中"}</span>
+                <div style="min-width:0;flex:1;">
+                  <div class="live-title" title="${esc(headline)}">${esc(headline)}</div>
+                  <div class="live-title-row" style="margin-top:3px;">
+                    <span class="live-tag">${esc(kindShort)} · ${isWaiting ? "待确认" : "运行中"}</span>
+                    ${subParts.length ? `<span class="live-sub" style="margin-top:0;">${esc(subParts.join(" · "))}</span>` : ""}
                   </div>
-                  ${subParts.length ? `<div class="live-sub">${esc(subParts.join(" · "))}</div>` : ""}
                 </div>
               </div>
               <div class="live-metrics">
@@ -2318,28 +2368,32 @@
 
       function renderHistoryRow(job) {
         const isExpanded = state.expandedJobs.has(job.jobId);
-        const kindLabel = getKindLabel(job);
+        const headline = getJobHeadline(job);
+        const kindShort = getKindShort(job);
         const icoSvg = job.status === "completed" ? ICON_OK : (job.status === "cancelled" ? ICON_STOP : ICON_ERR);
         const relTime = formatRelativeTime(job.completedAt || job.updatedAt || job.startedAt);
 
-        // Concise semantic badge on line 1
-        let badgeHtml = "";
+        // Concise metadata tags on line 2
+        const metaTags = [`<span class="h-kind-tag">${esc(kindShort)}</span>`];
         if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
           const findings = job.structuredReview.findings;
           if (findings.length > 0) {
             const hasHigh = findings.some((f) => f.severity === "critical" || f.severity === "high");
-            badgeHtml = `<span class="h-badge ${hasHigh ? "err" : "warn"}">${findings.length} 项发现</span>`;
+            metaTags.push(`<span class="h-badge ${hasHigh ? "err" : "warn"}">${findings.length} 项发现</span>`);
           } else {
-            badgeHtml = '<span class="h-badge ok">通过</span>';
+            metaTags.push('<span class="h-badge ok">通过</span>');
           }
         } else if (job.status === "failed" || job.status === "stale") {
-          badgeHtml = `<span class="h-badge err">${job.status === "stale" ? "已失活" : "失败"}</span>`;
+          metaTags.push(`<span class="h-badge err">${job.status === "stale" ? "已失活" : "失败"}</span>`);
         } else if (job.status === "cancelled") {
-          badgeHtml = '<span class="h-badge">已停止</span>';
-        } else if (job.filesChanged && job.filesChanged.length > 0) {
-          badgeHtml = `<span class="h-badge">${job.filesChanged.length} 文件</span>`;
+          metaTags.push('<span class="h-badge">已停止</span>');
         }
-        const wtTag = job.worktreeExists ? '<span class="h-badge accent">WT</span>' : "";
+        if (job.filesChanged && job.filesChanged.length > 0) {
+          metaTags.push(`<span class="h-meta-note">${job.filesChanged.length} 文件</span>`);
+        }
+        if (job.worktreeExists) {
+          metaTags.push('<span class="h-badge accent">WT</span>');
+        }
 
         const metricParts = [formatDuration(job.elapsedMs)];
         const tokCompact = formatTokensCompact(job.tokenUsage);
@@ -2456,14 +2510,11 @@
             <span class="st-ico ${esc(job.status)}">${icoSvg}</span>
             <span class="h-row-main">
               <span class="h-line-1">
-                <span class="h-title-group">
-                  <span class="h-kind">${esc(kindLabel)}</span>
-                  ${badgeHtml}${wtTag}
-                </span>
+                <span class="h-title" title="${esc(headline)}">${esc(headline)}</span>
                 <span class="h-time">${esc(relTime)}</span>
               </span>
               <span class="h-line-2">
-                <span class="h-preview">${esc(getJobPreview(job))}</span>
+                <span class="h-meta-left">${metaTags.join("")}</span>
                 <span class="h-metrics">${esc(metricParts.join(" · "))}</span>
               </span>
             </span>

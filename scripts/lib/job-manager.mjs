@@ -89,6 +89,18 @@ function buildTurnInput(prompt, images = []) {
   return items;
 }
 
+function buildJobTitle(text, maxLen = 96) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return null;
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^#+\s*/, "").replace(/^[-*]\s*/, "").replace(/`/g, "").trim())
+    .find((l) => l && !l.startsWith("```"));
+  const clean = (firstLine || raw).replace(/\s+/g, " ").trim();
+  if (!clean) return null;
+  return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 function buildThreadName(prompt) {
   const clean = String(prompt ?? "").trim().replace(/\s+/g, " ");
   if (!clean) {
@@ -391,6 +403,7 @@ export class CodexJobManager {
       jobId: live.jobId,
       kind: live.kind,
       mode: live.mode ?? null,
+      title: live.title ?? null,
       model: live.model ?? null,
       effort: live.effort ?? null,
       serviceTier: live.serviceTier ?? null,
@@ -760,6 +773,7 @@ export class CodexJobManager {
       jobId,
       kind: "task",
       mode: sandbox,
+      title: buildJobTitle(prompt),
       model: args.model ?? null,
       effort: args.effort ?? null,
       serviceTier: args.serviceTier ?? null,
@@ -944,6 +958,7 @@ export class CodexJobManager {
       jobId,
       kind: "review",
       mode,
+      title: args.focus ? buildJobTitle(args.focus) : (args.baseRef ? `审查相对 ${args.baseRef} 的改动` : null),
       model: args.model ?? null,
       effort: mode === "adversarial" ? (args.effort ?? null) : null,
       serviceTier: mode === "adversarial" ? (args.serviceTier ?? null) : null,
