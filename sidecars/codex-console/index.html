@@ -1249,6 +1249,20 @@
       flex-wrap: wrap;
       gap: 6px;
     }
+    .inline-composer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 9px;
+      border-radius: var(--radius-md);
+      background: var(--card-bg);
+      border: 1px solid var(--accent-border);
+    }
+    .inline-composer-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
     .detail-folds {
       display: flex;
       flex-direction: column;
@@ -1644,11 +1658,11 @@
 
           <div class="cmd-wrap" id="cmdWrap">
             <div class="cmd-split" id="cmdSplit">
-              <button class="cmd-main" id="heroQuickReviewBtn" type="button" title="点击复制：/codex review">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
-                <span>复制审查</span>
+              <button class="cmd-main" id="heroQuickReviewBtn" type="button" title="直接启动 Codex 后台代码审查">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 3.1a.8.8 0 0 1 1.2-.68l7.6 4.4a.8.8 0 0 1 0 1.38l-7.6 4.4A.8.8 0 0 1 4.2 11.9V3.1Z"/></svg>
+                <span>发起审查</span>
               </button>
-              <button class="cmd-caret" id="cmdMenuBtn" type="button" aria-label="更多命令" aria-expanded="false" title="更多快捷命令">
+              <button class="cmd-caret" id="cmdMenuBtn" type="button" aria-label="更多发起选项" aria-expanded="false" title="更多发起选项">
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
               </button>
             </div>
@@ -1656,19 +1670,19 @@
               <button class="cmd-menu-item" type="button" data-quick-cmd="review">
                 <div class="cmd-menu-l">
                   <div class="cmd-menu-title">标准代码审查</div>
-                  <div class="cmd-menu-code" id="menuPreviewReview">/codex review</div>
+                  <div class="cmd-menu-code" id="menuPreviewReview">直接审查当前工作区未提交改动</div>
                 </div>
                 <span class="cmd-menu-ico">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M4.2 3.1a.8.8 0 0 1 1.2-.68l7.6 4.4a.8.8 0 0 1 0 1.38l-7.6 4.4A.8.8 0 0 1 4.2 11.9V3.1Z"/></svg>
                 </span>
               </button>
               <button class="cmd-menu-item" type="button" data-quick-cmd="adversarial">
                 <div class="cmd-menu-l">
                   <div class="cmd-menu-title">对抗式审查</div>
-                  <div class="cmd-menu-code" id="menuPreviewAdv">/codex adversarial</div>
+                  <div class="cmd-menu-code" id="menuPreviewAdv">深度挑战边界条件与实现缺陷</div>
                 </div>
                 <span class="cmd-menu-ico">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M4.2 3.1a.8.8 0 0 1 1.2-.68l7.6 4.4a.8.8 0 0 1 0 1.38l-7.6 4.4A.8.8 0 0 1 4.2 11.9V3.1Z"/></svg>
                 </span>
               </button>
               <div class="cmd-menu-sep"></div>
@@ -1725,8 +1739,8 @@
         </div>
         <textarea class="prompt-box" id="rescuePromptInput" placeholder="描述要交给 Codex 解决的问题、排障线索或修改目标…"></textarea>
         <div class="composer-foot">
-          <span class="composer-cmd" id="composerCmdPreview">/codex rescue</span>
-          <button class="btn sm primary" id="launchSubmitBtn" type="button">复制命令</button>
+          <span class="composer-cmd" id="composerCmdPreview" style="font-family:var(--sans);">后台直连运行 · ⌘↵ 发送</span>
+          <button class="btn sm primary" id="launchSubmitBtn" type="button">发起编码任务</button>
         </div>
       </section>
 
@@ -1820,6 +1834,7 @@
         selectedFindings: new Map(),
         steerDrafts: new Map(),
         answerDrafts: new Map(),
+        inlineComposer: null, // { jobId, threadId, mode: "resume" | "fork" | "retry", draft }
         confirmCleanupJobId: "",
         pollTimer: null,
         tickTimer: null
@@ -1854,20 +1869,37 @@
       const LAUNCH_MODES = {
         rescue: {
           placeholder: "描述要交给 Codex 解决的问题、排障线索或修改目标…（⌘/Ctrl + Enter）",
-          sendCta: "发送给 Codex",
-          copyCta: "复制任务命令"
+          cta: "发起编码任务"
         },
         review: {
           placeholder: "可选：补充本次代码审查的关注点（留空则审查全部未提交改动）…",
-          sendCta: "开始代码审查",
-          copyCta: "复制审查命令"
+          cta: "发起代码审查"
         },
         adversarial: {
           placeholder: "可选：指定要重点挑战的设计前提、边界条件或并发路径…",
-          sendCta: "开始对抗审查",
-          copyCta: "复制对抗命令"
+          cta: "发起对抗审查"
         }
       };
+
+      function getActiveWorkspace() {
+        return state.selectedWorkspace || state.lastStatus?.workspaceRoot || state.hostWorkspace || "";
+      }
+
+      async function postBackendAction(endpoint, payload) {
+        const r = await apiFetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (r.status === 404) {
+          return { ok: false, error: "侧栏后台服务尚未重载，关闭并重新打开面板即可直连执行" };
+        }
+        try {
+          return await r.json();
+        } catch {
+          return { ok: false, error: `请求失败 (${r.status})` };
+        }
+      }
 
       function canDirectSend() {
         return Boolean(window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.sendMessage === "function");
@@ -1914,49 +1946,19 @@
         }
       }
 
-      async function sendToChat(message, { feedbackEl = null } = {}) {
+      async function sendToChat(message) {
         if (canDirectSend()) {
           await window.sidecar.agent.sendMessage(message);
-          showToast("已发送到当前对话");
+          showToast("已发送到当前 Antigravity 对话");
           return true;
         }
         try {
           await navigator.clipboard.writeText(message);
-          const shortCmd = message.length > 42 ? message.slice(0, 42) + "…" : message;
-          showToast("已复制：" + shortCmd);
+          showToast("已复制给 Antigravity 主对话，粘贴发送即可");
         } catch {
           showToast(message.slice(0, 48));
         }
-        if (feedbackEl) {
-          flashCopiedState(feedbackEl);
-        }
         return false;
-      }
-
-      function flashCopiedState(el) {
-        clearTimeout(el._copyTimer);
-        if (el.id === "cmdSplit") {
-          const mainBtn = $("heroQuickReviewBtn");
-          if (!el._origHtml) el._origHtml = mainBtn.innerHTML;
-          el.classList.add("copied");
-          mainBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg><span>已复制</span>`;
-          el._copyTimer = setTimeout(() => {
-            el.classList.remove("copied");
-            mainBtn.innerHTML = el._origHtml;
-          }, 1600);
-          return;
-        }
-        if (!el._origHtml) el._origHtml = el.innerHTML;
-        el.classList.add("ok");
-        el.classList.remove("primary");
-        el.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg><span>已复制，去对话框粘贴</span>`;
-        el._copyTimer = setTimeout(() => {
-          el.classList.remove("ok");
-          el.classList.add("primary");
-          el.innerHTML = el._origHtml;
-          delete el._origHtml;
-          renderLaunchStudio();
-        }, 1600);
       }
 
       function switchView(viewName) {
@@ -2121,12 +2123,11 @@
       }
 
       function updateQuickCommandPreviews() {
-        const flags = buildCommandFlags();
-        const revCmd = "/codex review" + (flags ? " " + flags : "");
-        const advCmd = "/codex adversarial" + (flags ? " " + flags : "");
-        $("heroQuickReviewBtn").title = (canDirectSend() ? "点击发送：" : "点击复制：") + revCmd;
-        $("menuPreviewReview").textContent = revCmd;
-        $("menuPreviewAdv").textContent = advCmd;
+        const wsName = state.lastStatus?.workspaceName || "当前工作区";
+        const modelHint = state.selectedModel ? ` · ${state.selectedModel}` : "";
+        $("heroQuickReviewBtn").title = `立即对 ${wsName} 启动 Codex 代码审查${modelHint}`;
+        $("menuPreviewReview").textContent = `审查 ${wsName} 未提交改动${modelHint}`;
+        $("menuPreviewAdv").textContent = `深度挑战边界与实现缺陷${modelHint}`;
       }
 
       /* ── Launch Studio Rendering ── */
@@ -2161,17 +2162,13 @@
         });
         $("rescuePromptInput").placeholder = modeMeta.placeholder;
         const submitBtn = $("launchSubmitBtn");
-        if (!submitBtn._origHtml) {
-          const direct = canDirectSend();
-          submitBtn.innerHTML = direct
-            ? esc(modeMeta.sendCta)
-            : ICON_COPY + `<span>${esc(modeMeta.copyCta)}</span>`;
+        if (!submitBtn.disabled) {
+          submitBtn.textContent = modeMeta.cta;
         }
-        const cmdPrefix = (state.launchMode === "review" ? "/codex review" : (state.launchMode === "adversarial" ? "/codex adversarial" : "/codex rescue"));
-        const flagsStr = buildCommandFlags();
-        const previewCmd = cmdPrefix + (flagsStr ? " " + flagsStr : "");
-        $("composerCmdPreview").textContent = previewCmd;
-        $("composerCmdPreview").title = previewCmd;
+        const activeProj = projects.find((p) => p.path === currentWs);
+        const wsLabel = activeProj ? activeProj.name : (data.workspaceName || "当前工作区");
+        $("composerCmdPreview").textContent = `在 ${wsLabel} 后台运行 · ⌘↵ 发送`;
+        $("composerCmdPreview").title = currentWs || "";
         updateQuickCommandPreviews();
 
         const hasOverrides = Boolean(state.selectedModel || state.selectedEffort || state.selectedTier);
@@ -2556,16 +2553,32 @@
           }
 
           const footerBtns = [];
+          const activeInline = state.inlineComposer && state.inlineComposer.jobId === job.jobId ? state.inlineComposer : null;
           if (job.threadId && !job.ephemeral) {
-            footerBtns.push(`<button class="btn xs" data-resume-thread="${esc(job.threadId)}" type="button">续聊</button>`);
-            footerBtns.push(`<button class="btn xs" data-fork-thread="${esc(job.threadId)}" type="button">Fork</button>`);
-            footerBtns.push(`<button class="btn xs ghost" data-copy="codex resume ${esc(job.threadId)}" type="button">复制 resume</button>`);
+            footerBtns.push(`<button class="btn xs ${activeInline?.mode === "resume" ? "soft" : ""}" data-resume-job="${esc(job.jobId)}" data-resume-thread="${esc(job.threadId)}" type="button">续聊</button>`);
+            footerBtns.push(`<button class="btn xs ${activeInline?.mode === "fork" ? "soft" : ""}" data-fork-job="${esc(job.jobId)}" data-fork-thread="${esc(job.threadId)}" type="button">Fork</button>`);
           }
           if (job.status === "failed" || job.status === "cancelled" || job.status === "stale") {
-            footerBtns.push(`<button class="btn xs soft" data-retry-job="${esc(job.jobId)}" type="button">重试</button>`);
+            footerBtns.push(`<button class="btn xs ${activeInline?.mode === "retry" ? "soft" : ""}" data-retry-job="${esc(job.jobId)}" type="button">重试</button>`);
           }
           if (footerBtns.length > 0) {
             inner += `<div class="action-grid">${footerBtns.join("")}</div>`;
+          }
+
+          if (activeInline) {
+            const ph = activeInline.mode === "fork"
+              ? "输入基于此线程分叉的新探索方向（Enter 执行）…"
+              : (activeInline.mode === "retry"
+                  ? "补充或确认重新执行的任务指令（Enter 执行）…"
+                  : "输入续聊追问或补充要求（Enter 执行）…");
+            const ctaLabel = activeInline.mode === "fork" ? "Fork 执行" : (activeInline.mode === "retry" ? "重新执行" : "继续执行");
+            inner += `<div class="inline-composer">
+              <div class="inline-composer-row">
+                <input class="live-input" data-inline-input="${esc(job.jobId)}" type="text" value="${esc(activeInline.draft || "")}" placeholder="${esc(ph)}" />
+                <button class="btn xs primary" data-inline-submit="${esc(job.jobId)}" type="button">${esc(ctaLabel)}</button>
+                <button class="btn xs ghost" data-inline-cancel="${esc(job.jobId)}" type="button">取消</button>
+              </div>
+            </div>`;
           }
 
           const events = Array.isArray(job.recentEvents) ? job.recentEvents.slice(-14) : [];
@@ -2609,9 +2622,15 @@
         if (!active || !active.closest || !active.closest("#jobsList")) return null;
         const steerId = active.getAttribute("data-steer-input");
         const answerId = active.getAttribute("data-answer-input");
-        if (!steerId && !answerId) return null;
+        const inlineId = active.getAttribute("data-inline-input");
+        if (!steerId && !answerId && !inlineId) return null;
+        const selector = steerId
+          ? `[data-steer-input="${CSS.escape(steerId)}"]`
+          : (answerId
+              ? `[data-answer-input="${CSS.escape(answerId)}"]`
+              : `[data-inline-input="${CSS.escape(inlineId)}"]`);
         return {
-          selector: steerId ? `[data-steer-input="${CSS.escape(steerId)}"]` : `[data-answer-input="${CSS.escape(answerId)}"]`,
+          selector,
           start: active.selectionStart,
           end: active.selectionEnd
         };
@@ -2679,8 +2698,8 @@
                 ? `<button class="btn sm primary" id="emptyResetFilterBtn" type="button">查看全部 (${scopedJobs.length})</button>`
                 : (hasRepoHistory
                     ? `<button class="btn sm primary" id="emptyShowAllBtn" type="button">查看本仓库全部 (${allJobs.length})</button>
-                       <button class="btn sm" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起审查" : "复制审查命令"}</button>`
-                    : `<button class="btn sm primary" id="emptyReviewBtn" type="button">${canDirectSend() ? "发起代码审查" : "复制审查命令"}</button>
+                       <button class="btn sm" id="emptyReviewBtn" type="button">发起审查</button>`
+                    : `<button class="btn sm primary" id="emptyReviewBtn" type="button">发起代码审查</button>
                        <button class="btn sm" id="emptyLaunchBtn" type="button">自定义新任务</button>`)}
             </div>
           </div>`;
@@ -2932,7 +2951,33 @@
           btn.onclick = () => sendToChat(buildFixPrompt(btn.getAttribute("data-fix-agy"), "agy"));
         });
         document.querySelectorAll("[data-fix-codex]").forEach((btn) => {
-          btn.onclick = () => sendToChat(buildFixPrompt(btn.getAttribute("data-fix-codex"), "codex"));
+          btn.onclick = async () => {
+            const jobId = btn.getAttribute("data-fix-codex");
+            const findings = byId.get(jobId)?.structuredReview?.findings || [];
+            const picked = Array.from(state.selectedFindings.get(jobId) || []).sort((a, b) => a - b);
+            const items = (picked.length ? picked : findings.map((_, i) => i))
+              .map((i) => findings[i])
+              .filter(Boolean)
+              .map((f, n) => `${n + 1}. [${f.severity}] ${f.title}${f.file ? ` (${f.file}:${f.line_start || ""})` : ""}`)
+              .join("\n");
+            btn.disabled = true;
+            try {
+              const d = await postBackendAction("/api/task", {
+                workspace: ws,
+                prompt: `请根据审查任务 ${jobId} 的以下问题进行修复并运行验证：\n${items}`,
+                model: state.selectedModel || undefined,
+                effort: state.selectedEffort || undefined,
+                serviceTier: state.selectedTier || undefined,
+                conversationId: syncConversationId() || undefined
+              });
+              showToast(d.ok ? "已启动 Codex 修复任务" : (d.error || "启动失败"));
+              if (d.ok) pollNow(true);
+            } catch {
+              showToast("启动修复请求失败");
+            } finally {
+              btn.disabled = false;
+            }
+          };
         });
         document.querySelectorAll("[data-ask-job]").forEach((btn) => {
           btn.onclick = () => sendToChat(`请查看 Codex 任务 ${btn.getAttribute("data-ask-job")} 的结果并总结下一步建议。`);
@@ -2982,14 +3027,140 @@
             }
           };
         });
-        document.querySelectorAll("[data-resume-thread]").forEach((btn) => {
-          btn.onclick = () => sendToChat(`/codex rescue --resume threadId=${btn.getAttribute("data-resume-thread")} 请继续推进当前任务。`);
+        const openInlineComposer = (jobId, threadId, mode, defaultDraft = "") => {
+          if (state.inlineComposer && state.inlineComposer.jobId === jobId && state.inlineComposer.mode === mode) {
+            state.inlineComposer = null;
+          } else {
+            state.inlineComposer = { jobId, threadId: threadId || "", mode, draft: defaultDraft };
+          }
+          if (state.lastStatus) {
+            renderJobs(state.lastStatus, { forceRender: true });
+            const inp = document.querySelector(`[data-inline-input="${CSS.escape(jobId)}"]`);
+            if (inp) inp.focus();
+          }
+        };
+
+        const submitInlineComposer = async (jobId, btn) => {
+          const ic = state.inlineComposer;
+          if (!ic || ic.jobId !== jobId) return;
+          const input = document.querySelector(`[data-inline-input="${CSS.escape(jobId)}"]`);
+          const prompt = (input && input.value || ic.draft || "").trim();
+          if (!prompt) {
+            showToast("请输入指令内容");
+            if (input) input.focus();
+            return;
+          }
+          if (btn) btn.disabled = true;
+          try {
+            const convId = syncConversationId() || undefined;
+            const endpoint = ic.mode === "fork" ? "/api/fork" : "/api/task";
+            const payload = {
+              workspace: ws,
+              prompt,
+              model: state.selectedModel || undefined,
+              effort: state.selectedEffort || undefined,
+              serviceTier: state.selectedTier || undefined,
+              conversationId: convId
+            };
+            if (ic.mode === "resume" || ic.mode === "fork") {
+              payload.threadId = ic.threadId;
+            }
+            const d = await postBackendAction(endpoint, payload);
+            if (d.ok) {
+              state.inlineComposer = null;
+              showToast(ic.mode === "fork" ? "已 Fork 并启动执行" : "已启动后台执行");
+              pollNow(true);
+            } else {
+              showToast(d.error || "启动失败");
+            }
+          } catch {
+            showToast("请求失败");
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        };
+
+        document.querySelectorAll("[data-resume-job]").forEach((btn) => {
+          btn.onclick = () => openInlineComposer(btn.getAttribute("data-resume-job"), btn.getAttribute("data-resume-thread"), "resume");
         });
-        document.querySelectorAll("[data-fork-thread]").forEach((btn) => {
-          btn.onclick = () => sendToChat(`/codex fork threadId=${btn.getAttribute("data-fork-thread")} 请基于该线程探索一个替代方案。`);
+        document.querySelectorAll("[data-fork-job]").forEach((btn) => {
+          btn.onclick = () => openInlineComposer(btn.getAttribute("data-fork-job"), btn.getAttribute("data-fork-thread"), "fork");
         });
         document.querySelectorAll("[data-retry-job]").forEach((btn) => {
-          btn.onclick = () => sendToChat(`/codex 请检查失败任务 ${btn.getAttribute("data-retry-job")} 的原因并重新执行。`);
+          btn.onclick = async () => {
+            const jobId = btn.getAttribute("data-retry-job");
+            const job = byId.get(jobId);
+            if (!job) return;
+            const convId = syncConversationId() || undefined;
+            if (job.kind === "review") {
+              btn.disabled = true;
+              try {
+                const d = await postBackendAction("/api/review", {
+                  workspace: ws,
+                  mode: job.mode === "adversarial" ? "adversarial" : "standard",
+                  focus: job.focus || undefined,
+                  model: job.model || state.selectedModel || undefined,
+                  effort: job.effort || state.selectedEffort || undefined,
+                  serviceTier: job.serviceTier || state.selectedTier || undefined,
+                  conversationId: convId
+                });
+                showToast(d.ok ? "已重新发起审查" : (d.error || "重试失败"));
+                if (d.ok) pollNow(true);
+              } catch {
+                showToast("重试请求失败");
+              } finally {
+                btn.disabled = false;
+              }
+              return;
+            }
+            if (job.prompt) {
+              btn.disabled = true;
+              try {
+                const d = await postBackendAction("/api/task", {
+                  workspace: ws,
+                  prompt: job.prompt,
+                  model: job.model || state.selectedModel || undefined,
+                  effort: job.effort || state.selectedEffort || undefined,
+                  serviceTier: job.serviceTier || state.selectedTier || undefined,
+                  conversationId: convId
+                });
+                showToast(d.ok ? "已重新发起任务" : (d.error || "重试失败"));
+                if (d.ok) pollNow(true);
+              } catch {
+                showToast("重试请求失败");
+              } finally {
+                btn.disabled = false;
+              }
+              return;
+            }
+            openInlineComposer(jobId, "", "retry", job.title || "");
+          };
+        });
+        document.querySelectorAll("[data-inline-input]").forEach((input) => {
+          const jobId = input.getAttribute("data-inline-input");
+          input.oninput = () => {
+            if (state.inlineComposer && state.inlineComposer.jobId === jobId) {
+              state.inlineComposer.draft = input.value;
+            }
+          };
+          input.onkeydown = (e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submitInlineComposer(jobId, document.querySelector(`[data-inline-submit="${CSS.escape(jobId)}"]`));
+            } else if (e.key === "Escape") {
+              state.inlineComposer = null;
+              if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
+            }
+          };
+        });
+        document.querySelectorAll("[data-inline-submit]").forEach((btn) => {
+          btn.onclick = () => submitInlineComposer(btn.getAttribute("data-inline-submit"), btn);
+        });
+        document.querySelectorAll("[data-inline-cancel]").forEach((btn) => {
+          btn.onclick = () => {
+            state.inlineComposer = null;
+            if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
+          };
         });
         document.querySelectorAll("[data-timeline-details]").forEach((det) => {
           det.ontoggle = () => {
@@ -3195,11 +3366,34 @@
         renderLaunchStudio();
         $("rescuePromptInput").focus();
       };
-      const triggerQuickReview = (mode) => {
+      const triggerQuickReview = async (mode) => {
         closeCmdMenu();
-        const flags = buildCommandFlags();
-        const base = mode === "adversarial" ? "/codex adversarial" : "/codex review";
-        sendToChat(base + (flags ? " " + flags : ""), { feedbackEl: $("cmdSplit") });
+        const ws = getActiveWorkspace();
+        if (!ws) return showToast("请先选择目标工作区");
+        const mainBtn = $("heroQuickReviewBtn");
+        const origHtml = mainBtn.innerHTML;
+        mainBtn.disabled = true;
+        mainBtn.textContent = "启动中…";
+        try {
+          const d = await postBackendAction("/api/review", {
+            workspace: ws,
+            mode: mode === "adversarial" ? "adversarial" : "standard",
+            model: state.selectedModel || undefined,
+            effort: state.selectedEffort || undefined,
+            serviceTier: state.selectedTier || undefined,
+            conversationId: syncConversationId() || undefined
+          });
+          showToast(d.ok ? (mode === "adversarial" ? "已启动对抗审查" : "已启动代码审查") : (d.error || "启动审查失败"));
+          if (d.ok) {
+            state.kindFilter = "all";
+            pollNow(true);
+          }
+        } catch {
+          showToast("启动审查请求失败");
+        } finally {
+          mainBtn.disabled = false;
+          mainBtn.innerHTML = origHtml;
+        }
       };
       $("heroQuickReviewBtn").onclick = () => triggerQuickReview("review");
       document.querySelectorAll("[data-quick-cmd]").forEach((btn) => {
@@ -3280,25 +3474,46 @@
       };
 
       const submitLaunch = async () => {
-        const flags = buildCommandFlags();
+        const ws = getActiveWorkspace();
+        if (!ws) return showToast("请先选择目标项目");
         const prompt = ($("rescuePromptInput").value || "").trim();
-        let cmd = "";
-        if (state.launchMode === "rescue") {
-          if (!prompt) {
-            showToast("请先输入任务指令");
-            $("rescuePromptInput").focus();
-            return;
-          }
-          cmd = "/codex rescue" + (flags ? " " + flags : "") + " " + prompt;
-        } else if (state.launchMode === "adversarial") {
-          cmd = "/codex adversarial" + (flags ? " " + flags : "") + (prompt ? " " + prompt : "");
-        } else {
-          cmd = "/codex review" + (flags ? " " + flags : "") + (prompt ? " " + prompt : "");
+        if (state.launchMode === "rescue" && !prompt) {
+          showToast("请先输入任务指令");
+          $("rescuePromptInput").focus();
+          return;
         }
-        const sentDirectly = await sendToChat(cmd, { feedbackEl: $("launchSubmitBtn") });
-        if (sentDirectly) {
-          if (prompt) $("rescuePromptInput").value = "";
-          switchView("jobs");
+        const btn = $("launchSubmitBtn");
+        btn.disabled = true;
+        btn.textContent = "启动中…";
+        try {
+          const common = {
+            workspace: ws,
+            model: state.selectedModel || undefined,
+            effort: state.selectedEffort || undefined,
+            serviceTier: state.selectedTier || undefined,
+            conversationId: syncConversationId() || undefined
+          };
+          const d = state.launchMode === "rescue"
+            ? await postBackendAction("/api/task", { ...common, prompt })
+            : await postBackendAction("/api/review", {
+                ...common,
+                mode: state.launchMode === "adversarial" ? "adversarial" : "standard",
+                focus: prompt || undefined
+              });
+          if (d.ok) {
+            $("rescuePromptInput").value = "";
+            showToast(state.launchMode === "rescue" ? "已发起后台任务" : "已发起后台审查");
+            state.kindFilter = "all";
+            switchView("jobs");
+            pollNow(true);
+          } else {
+            showToast(d.error || "启动失败");
+          }
+        } catch {
+          showToast("启动请求失败");
+        } finally {
+          btn.disabled = false;
+          renderLaunchStudio();
         }
       };
       $("launchSubmitBtn").onclick = submitLaunch;
@@ -3336,10 +3551,16 @@
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           closeCmdMenu();
+          let rerender = false;
           if (state.confirmCleanupJobId) {
             state.confirmCleanupJobId = "";
-            if (state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
+            rerender = true;
           }
+          if (state.inlineComposer) {
+            state.inlineComposer = null;
+            rerender = true;
+          }
+          if (rerender && state.lastStatus) renderJobs(state.lastStatus, { forceRender: true });
         }
       });
       document.addEventListener("visibilitychange", () => {

@@ -14,6 +14,7 @@ import {
   getCodexModelsAndLimitsFromClient
 } from "../../scripts/lib/codex-env.mjs";
 import { enqueueControlCommand, waitForControlAck } from "../../scripts/lib/control-queue.mjs";
+import { CodexJobManager } from "../../scripts/lib/job-manager.mjs";
 import { listKnownProjects } from "../../scripts/lib/projects.mjs";
 import { isMainModule } from "../../scripts/lib/process.mjs";
 import {
@@ -255,6 +256,27 @@ export function createConsoleApi(options = {}) {
   const codexConfigPath = options.codexConfigPath ?? undefined;
   const probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const probeEnv = options.env ?? process.env;
+
+  let jobManager = options.jobManager ?? null;
+  const ownsJobManager = !options.jobManager;
+
+  function getJobManager() {
+    if (!jobManager) {
+      jobManager = new CodexJobManager({
+        codexBin,
+        codexConfigPath,
+        env: probeEnv
+      });
+    }
+    return jobManager;
+  }
+
+  async function close() {
+    if (ownsJobManager && jobManager) {
+      await jobManager.close();
+      jobManager = null;
+    }
+  }
 
   let probeCache = {
     checkedAt: 0,
@@ -534,6 +556,19 @@ export function createConsoleApi(options = {}) {
       return { ok: false, statusCode: 409, error: `Job ${jobId} is already ${normalized.status}.` };
     }
 
+    if (jobManager?.liveJobs?.has(jobId)) {
+      try {
+        const result = await jobManager.interruptJob({
+          jobId,
+          cwd: workspaceRoot,
+          cleanupWorktree: Boolean(params.cleanupWorktree)
+        });
+        return { ok: true, statusCode: 200, result };
+      } catch (err) {
+        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
     const { id } = enqueueControlCommand({
       action: "stop",
       jobId,
@@ -565,6 +600,15 @@ export function createConsoleApi(options = {}) {
       return { ok: false, statusCode: 409, error: `Cannot steer job ${jobId} in status ${normalized.status}.` };
     }
 
+    if (jobManager?.liveJobs?.has(jobId)) {
+      try {
+        const result = await jobManager.steerJob({ jobId, guidance });
+        return { ok: true, statusCode: 200, result };
+      } catch (err) {
+        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
     const { id } = enqueueControlCommand({
       action: "steer",
       jobId,
@@ -594,6 +638,22 @@ export function createConsoleApi(options = {}) {
     const normalized = normalizePersistedJob(raw);
     if (normalized.status !== "awaiting_input") {
       return { ok: false, statusCode: 409, error: `Job ${jobId} is not awaiting input (status=${normalized.status}).` };
+    }
+
+    if (jobManager?.liveJobs?.has(jobId)) {
+      try {
+        const result = await jobManager.respondToJob({
+          jobId,
+          requestId,
+          decision: params.decision,
+          answer: params.answer,
+          answers: params.answers,
+          result: params.result
+        });
+        return { ok: true, statusCode: 200, result };
+      } catch (err) {
+        return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+      }
     }
 
     const { id } = enqueueControlCommand({
@@ -655,6 +715,81 @@ export function createConsoleApi(options = {}) {
     };
   }
 
+  async function startTaskAction(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
+    if (!workspaceRoot || !prompt) {
+      return { ok: false, statusCode: 400, error: "`workspace` and `prompt` are required." };
+    }
+    try {
+      const started = await getJobManager().startTask({
+        cwd: workspaceRoot,
+        prompt,
+        threadId: typeof params.threadId === "string" && params.threadId.trim() ? params.threadId.trim() : undefined,
+        model: typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined,
+        effort: typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : undefined,
+        serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
+        sandbox: params.sandbox === "read-only" ? "read-only" : "workspace-write",
+        worktree: params.worktree === "create" ? "create" : undefined,
+        conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
+      });
+      return { ok: true, statusCode: 200, ...started };
+    } catch (err) {
+      return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async function startReviewAction(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    if (!workspaceRoot) {
+      return { ok: false, statusCode: 400, error: "`workspace` is required." };
+    }
+    const mode = params.mode === "adversarial" ? "adversarial" : "standard";
+    const focus = typeof params.focus === "string" ? params.focus.trim() : "";
+    try {
+      const started = await getJobManager().startReview({
+        cwd: workspaceRoot,
+        mode: focus ? "adversarial" : mode,
+        focus: focus || undefined,
+        scope: typeof params.scope === "string" && params.scope.trim() ? params.scope.trim() : "auto",
+        baseRef: typeof params.baseRef === "string" && params.baseRef.trim() ? params.baseRef.trim() : undefined,
+        model: typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined,
+        effort: typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : undefined,
+        serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
+        conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
+      });
+      return { ok: true, statusCode: 200, ...started };
+    } catch (err) {
+      return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async function forkThreadAction(params = {}) {
+    const workspaceRoot = normalizeWorkspaceInput(params.workspace);
+    const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
+    if (!workspaceRoot || !threadId || !prompt) {
+      return { ok: false, statusCode: 400, error: "`workspace`, `threadId`, and `prompt` are required." };
+    }
+    try {
+      const forked = await getJobManager().forkThread({
+        cwd: workspaceRoot,
+        threadId,
+        prompt,
+        model: typeof params.model === "string" && params.model.trim() ? params.model.trim() : undefined,
+        effort: typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : undefined,
+        serviceTier: typeof params.serviceTier === "string" && params.serviceTier.trim() ? params.serviceTier.trim() : undefined,
+        conversationId: typeof params.conversationId === "string" && params.conversationId.trim() ? params.conversationId.trim() : undefined
+      });
+      if (forked?.ok === false) {
+        return { ok: false, statusCode: 400, error: forked.detail || "thread/fork unsupported." };
+      }
+      return { ok: true, statusCode: 200, ...forked };
+    } catch (err) {
+      return { ok: false, statusCode: 500, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   function updateConfig(params = {}) {
     const workspaceRoot = normalizeWorkspaceInput(params.workspace);
     if (!workspaceRoot) {
@@ -679,11 +814,15 @@ export function createConsoleApi(options = {}) {
     getQuota,
     getDiff,
     getLog,
+    startTask: startTaskAction,
+    startReview: startReviewAction,
+    forkThread: forkThreadAction,
     stopJob,
     steerJob,
     respondJob,
     cleanupWorktree,
-    updateConfig
+    updateConfig,
+    close
   };
 }
 
@@ -744,6 +883,11 @@ function readHttpJsonBody(req, maxBytes = 64 * 1024) {
 
 async function start() {
   const api = createConsoleApi();
+  const shutdown = () => {
+    api.close().catch(() => {}).finally(() => process.exit(0));
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 
   if (
     process.env.ANTIGRAVITY_LS_ADDRESS &&
@@ -758,6 +902,9 @@ async function start() {
     app.api("/api/quota", async (req) => api.getQuota(extractSdkParams(req)), "GET");
     app.api("/api/diff", (req) => api.getDiff(extractSdkParams(req)), "GET");
     app.api("/api/log", (req) => api.getLog(extractSdkParams(req)), "GET");
+    app.api("/api/task", async (req) => api.startTask(extractSdkParams(req)), "POST");
+    app.api("/api/review", async (req) => api.startReview(extractSdkParams(req)), "POST");
+    app.api("/api/fork", async (req) => api.forkThread(extractSdkParams(req)), "POST");
     app.api("/api/stop", async (req) => api.stopJob(extractSdkParams(req)), "POST");
     app.api("/api/steer", async (req) => api.steerJob(extractSdkParams(req)), "POST");
     app.api("/api/respond", async (req) => api.respondJob(extractSdkParams(req)), "POST");
@@ -808,6 +955,18 @@ async function start() {
       }
       if (req.method === "POST" && pathname.startsWith("/api/")) {
         const body = { ...query, ...(await readHttpJsonBody(req)) };
+        if (pathname === "/api/task") {
+          const out = await api.startTask(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/review") {
+          const out = await api.startReview(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
+        if (pathname === "/api/fork") {
+          const out = await api.forkThread(body);
+          return sendJson(out.statusCode ?? 200, out);
+        }
         if (pathname === "/api/stop") {
           const out = await api.stopJob(body);
           return sendJson(out.statusCode ?? 200, out);

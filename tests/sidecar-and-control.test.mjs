@@ -184,7 +184,36 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     assert.equal(cfgRes.ok, true);
     assert.equal(cfgRes.config.stopReviewGate, true);
 
-    // 4. Sidecar refuses unauthenticated standalone startup without CODEX_CONSOLE_STANDALONE=1
+    // 4. Direct execution endpoints: startTask, startReview, forkThread
+    const directTask = await api.startTask({
+      workspace: repo,
+      prompt: "Fix edge case in parser and run tests"
+    });
+    assert.equal(directTask.ok, true);
+    assert.ok(directTask.jobId);
+    assert.ok(directTask.threadId);
+    const stAfterTask = await api.getStatus({ workspace: repo });
+    const persistedDirect = stAfterTask.jobs.find((j) => j.jobId === directTask.jobId);
+    assert.ok(persistedDirect);
+    assert.equal(persistedDirect.title, "Fix edge case in parser and run tests");
+
+    const directReview = await api.startReview({
+      workspace: repo,
+      mode: "standard"
+    });
+    assert.equal(directReview.ok, true);
+    assert.ok(directReview.jobId);
+
+    const directFork = await api.forkThread({
+      workspace: repo,
+      threadId: directTask.threadId,
+      prompt: "Try alternative parsing strategy"
+    });
+    assert.equal(directFork.ok, true);
+    assert.ok(directFork.newThreadId);
+    assert.ok(directFork.jobId);
+
+    // 5. Sidecar refuses unauthenticated standalone startup without CODEX_CONSOLE_STANDALONE=1
     const unauth = runCommand(process.execPath, [SIDECAR_SERVER], {
       cwd: PLUGIN_ROOT,
       env: { PATH: process.env.PATH, HOME: process.env.HOME }
@@ -192,7 +221,7 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     assert.notEqual(unauth.status, 0);
     assert.match(unauth.stderr, /Refusing to start unauthenticated standalone HTTP server/);
 
-    // 5. getPluginDataRoot derives plugin_data from ANTIGRAVITY_EXECUTABLE_DATA_DIR when PLUGIN_DATA is unset
+    // 6. getPluginDataRoot derives plugin_data from ANTIGRAVITY_EXECUTABLE_DATA_DIR when PLUGIN_DATA is unset
     const prevPluginData = process.env.PLUGIN_DATA;
     const prevExecDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
     try {
@@ -206,6 +235,7 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
       else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prevExecDir;
     }
   } finally {
+    await api.close();
     await manager.close();
     fs.rmSync(repo, { recursive: true, force: true });
     envData.restore();

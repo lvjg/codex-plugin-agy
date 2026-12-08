@@ -404,6 +404,8 @@ export class CodexJobManager {
       kind: live.kind,
       mode: live.mode ?? null,
       title: live.title ?? null,
+      prompt: live.prompt ?? null,
+      focus: live.focus ?? null,
       model: live.model ?? null,
       effort: live.effort ?? null,
       serviceTier: live.serviceTier ?? null,
@@ -774,6 +776,7 @@ export class CodexJobManager {
       kind: "task",
       mode: sandbox,
       title: buildJobTitle(prompt),
+      prompt: prompt.slice(0, 2000),
       model: args.model ?? null,
       effort: args.effort ?? null,
       serviceTier: args.serviceTier ?? null,
@@ -923,7 +926,7 @@ export class CodexJobManager {
     return this.#launchTask(args, { waitForCompletion: false });
   }
 
-  async runReview(args = {}) {
+  async #launchReview(args = {}, { waitForCompletion = true } = {}) {
     const resolvedCwd = this.#resolveTargetCwd(args);
     const workspaceRoot = ensureGitRepository(resolvedCwd);
     const mode = args.mode === "adversarial" ? "adversarial" : "standard";
@@ -959,6 +962,7 @@ export class CodexJobManager {
       kind: "review",
       mode,
       title: args.focus ? buildJobTitle(args.focus) : (args.baseRef ? `审查相对 ${args.baseRef} 的改动` : null),
+      focus: focus || null,
       model: args.model ?? null,
       effort: mode === "adversarial" ? (args.effort ?? null) : null,
       serviceTier: mode === "adversarial" ? (args.serviceTier ?? null) : null,
@@ -1093,8 +1097,28 @@ export class CodexJobManager {
     });
 
     live.finalizePromise = finalizePromise;
+
+    if (!waitForCompletion) {
+      return {
+        jobId,
+        threadId: live.threadId,
+        turnId: live.turnId,
+        status: live.status,
+        mode,
+        logPath
+      };
+    }
+
     const persisted = await finalizePromise;
     return this.#buildJobResultPayload(persisted);
+  }
+
+  async runReview(args = {}) {
+    return this.#launchReview(args, { waitForCompletion: true });
+  }
+
+  async startReview(args = {}) {
+    return this.#launchReview(args, { waitForCompletion: false });
   }
 
   getStatus(args = {}) {
