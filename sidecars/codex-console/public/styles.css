@@ -45,10 +45,7 @@
   --rose-soft: rgba(225, 29, 72, 0.10);
   --rose-border: rgba(225, 29, 72, 0.28);
 
-  --accent: var(--indigo);
   --accent-fg: #ffffff;
-  --accent-soft: var(--indigo-soft);
-  --accent-border: var(--indigo-border);
 
   /* Quota Ramp */
   --q-track: #d5d9e2;
@@ -121,10 +118,7 @@
     --rose-soft: rgba(251, 113, 133, 0.15);
     --rose-border: rgba(251, 113, 133, 0.32);
 
-    --accent: var(--indigo);
     --accent-fg: #0b0f19;
-    --accent-soft: var(--indigo-soft);
-    --accent-border: var(--indigo-border);
 
     --q-track: #273042;
     --q-track-ring: rgba(255, 255, 255, 0.14);

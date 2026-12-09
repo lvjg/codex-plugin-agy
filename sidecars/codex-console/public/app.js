@@ -141,6 +141,28 @@
     return state.settingsWorkspace || getActiveWorkspace() || (state.lastStatus?.projects?.[0]?.path || "");
   }
 
+  function resetDiffState(clearExpanded = false) {
+    state.diffJobId = "";
+    state.diffWorkspace = "";
+    state.diffLoadedForWs = "";
+    if (clearExpanded) state.expandedDiffFiles.clear();
+  }
+
+  function pathBasename(p) {
+    const s = String(p || "");
+    return s.split("/").filter(Boolean).pop() || s;
+  }
+
+  function disambiguateRepoName(name, fullPath, counts) {
+    const base = String(name || "");
+    if (!base) return "";
+    if ((counts.get(base) || 0) > 1 && fullPath) {
+      const parts = String(fullPath).split("/").filter(Boolean);
+      if (parts.length >= 2) return `${parts[parts.length - 2]} / ${base}`;
+    }
+    return base;
+  }
+
   function esc(str) {
     return String(str ?? "")
       .replace(/&/g, "&amp;")
@@ -471,14 +493,9 @@
 
   function renderVersionBanner(data) {
     const el = $("versionBanner");
-    if (!data || state.versionDismissed) {
-      el.className = "alert warn";
-      el.innerHTML = "";
-      return;
-    }
-    const serverMismatch = data.serverVersion !== EXPECTED_SERVER_VERSION;
+    const serverMismatch = Boolean(data && data.serverVersion !== EXPECTED_SERVER_VERSION);
     const uiUpdated = Boolean(state.uiStale);
-    if (!serverMismatch && !uiUpdated) {
+    if (!data || state.versionDismissed || (!serverMismatch && !uiUpdated)) {
       el.className = "alert warn";
       el.innerHTML = "";
       return;
@@ -550,11 +567,7 @@
     const nameCounts = new Map();
     for (const p of projects) nameCounts.set(p.name, (nameCounts.get(p.name) || 0) + 1);
     const labelFor = (p) => {
-      let base = p.name;
-      if ((nameCounts.get(p.name) || 0) > 1 && p.path) {
-        const parts = String(p.path).split("/").filter(Boolean);
-        if (parts.length >= 2) base = `${parts[parts.length - 2]} / ${p.name}`;
-      }
+      const base = disambiguateRepoName(p.name, p.path, nameCounts);
       const cnt = typeof p.jobCount === "number" && p.jobCount > 0 ? ` (${p.jobCount})` : "";
       return base + cnt;
     };
@@ -817,9 +830,7 @@
             || projects[0]?.path
             || "";
         }
-        state.diffJobId = "";
-        state.diffWorkspace = "";
-        state.diffLoadedForWs = "";
+        resetDiffState();
         state.inlineComposer = null;
         state.renameTarget = null;
         pollNow(true, { fast: true });
@@ -832,10 +843,7 @@
     state.viewScope = "project";
     state.browseWorkspace = nextPath || "";
     state.settingsWorkspace = nextPath || "";
-    state.diffJobId = "";
-    state.diffWorkspace = "";
-    state.diffLoadedForWs = "";
-    state.expandedDiffFiles.clear();
+    resetDiffState(true);
     state.inlineComposer = null;
     state.renameTarget = null;
 
@@ -847,7 +855,7 @@
       renderContextStrip(optimistic);
       renderJobs(optimistic, { forceRender: true });
     } else if (nextPath) {
-      const name = nextPath.split("/").filter(Boolean).pop() || nextPath;
+      const name = pathBasename(nextPath);
       $("jobsList").innerHTML = `<div class="empty-state" style="padding:18px 14px;">
         <div class="empty-title">正在切换至 ${esc(name)}…</div>
         <div class="empty-desc">正在读取本地任务记录</div>
@@ -892,7 +900,7 @@
 
   function formatFilesHeadline(files) {
     if (!Array.isArray(files) || files.length === 0) return "";
-    const names = files.map((f) => String(f).split("/").pop()).filter(Boolean);
+    const names = files.map(pathBasename).filter(Boolean);
     if (names.length === 0) return "";
     return names.length === 1 ? names[0] : `${names[0]} 等 ${names.length} 个文件`;
   }
@@ -938,14 +946,16 @@
     return "";
   }
 
-  function getJobRepoLabel(job, nameCounts) {
-    const name = job.workspaceName || "";
-    if (!name) return "";
-    if ((nameCounts.get(name) || 0) > 1 && job.workspaceRoot) {
-      const parts = String(job.workspaceRoot).split("/").filter(Boolean);
-      if (parts.length >= 2) return `${parts[parts.length - 2]} / ${name}`;
+  function renderRepoPill(job, repoNameCounts) {
+    const repoLabel = disambiguateRepoName(job.workspaceName, job.workspaceRoot, repoNameCounts);
+    if (
+      state.viewScope !== "session" ||
+      !repoLabel ||
+      !(job.isCrossProject || !state.hostWorkspace || (repoNameCounts.get(job.workspaceName) || 0) > 1)
+    ) {
+      return "";
     }
-    return name;
+    return `<span class="pill sky" title="${esc(job.workspaceRoot || repoLabel)}">${ICONS.folder}<span>${esc(repoLabel)}</span></span>`;
   }
 
   function renderLiveCard(job, repoNameCounts) {
@@ -955,8 +965,7 @@
     const tok = formatTokens(job.tokenUsage);
     const startAttr = job.startedAt ? ` data-live-start="${esc(job.startedAt)}"` : "";
     const events = Array.isArray(job.recentEvents) ? job.recentEvents.slice(-8) : [];
-    const repoLabel = getJobRepoLabel(job, repoNameCounts);
-    const showRepoPill = state.viewScope === "session" && repoLabel && (job.isCrossProject || !state.hostWorkspace || (repoNameCounts.get(job.workspaceName) || 0) > 1);
+    const repoPillHtml = renderRepoPill(job, repoNameCounts);
 
     let bodyHtml = renderStepper(events, job.jobId, job.lastEvent || "正在执行任务…");
 
@@ -1009,7 +1018,7 @@
               <div class="live-tags">
                 <span class="pill ${esc(kb.cls)}">${kb.icon}<span>${esc(kb.label)}</span></span>
                 <span class="pill ${isWaiting ? "rose" : "amber"}">${isWaiting ? "待确认" : "运行中"}</span>
-                ${showRepoPill ? `<span class="pill sky" title="${esc(job.workspaceRoot || repoLabel)}">${ICONS.folder}<span>${esc(repoLabel)}</span></span>` : ""}
+                ${repoPillHtml}
                 ${job.model ? `<span class="pill neutral" style="font-family:var(--mono);">${esc(job.model)}${job.effort ? " · " + esc(job.effort) : ""}</span>` : ""}
               </div>
             </div>
@@ -1031,11 +1040,10 @@
     const kb = getKindBadge(job);
     const icoSvg = job.status === "completed" ? ICONS.ok : (job.status === "cancelled" ? ICONS.stop : ICONS.err);
     const relTime = formatRelativeTime(job.completedAt || job.updatedAt || job.startedAt);
-    const repoLabel = getJobRepoLabel(job, repoNameCounts);
-    const showRepoPill = state.viewScope === "session" && repoLabel && (job.isCrossProject || !state.hostWorkspace || (repoNameCounts.get(job.workspaceName) || 0) > 1);
+    const repoPillHtml = renderRepoPill(job, repoNameCounts);
 
     const chips = [`<span class="pill ${esc(kb.cls)}">${kb.icon}<span>${esc(kb.label)}</span></span>`];
-    if (showRepoPill) chips.push(`<span class="pill sky" title="${esc(job.workspaceRoot || repoLabel)}">${ICONS.folder}<span>${esc(repoLabel)}</span></span>`);
+    if (repoPillHtml) chips.push(repoPillHtml);
     if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
       const findings = job.structuredReview.findings;
       if (findings.length > 0) {
@@ -1204,7 +1212,7 @@
         <span><strong>${esc(data.workspaceName || "工作区")}</strong> · 暂无未提交改动</span>
       </span></div>`;
     }
-    const previewNames = (wt.sampleFiles || []).map((f) => String(f).split("/").pop()).filter(Boolean);
+    const previewNames = (wt.sampleFiles || []).map(pathBasename).filter(Boolean);
     const more = wt.filesCount > previewNames.length ? ` 等 ${wt.filesCount} 个文件` : "";
     return `<section class="wt-footer-card">
       <div class="wt-footer-top">
@@ -1679,7 +1687,7 @@
       const r = await apiFetch(url);
       const d = await r.json();
       state.diffLoadedForWs = ws;
-      const wsName = ws.split("/").filter(Boolean).pop() || ws;
+      const wsName = pathBasename(ws);
       resetBtn.style.display = d.source === "worktree" ? "inline-flex" : "none";
       $("diffTitle").textContent = d.source === "worktree"
         ? `Worktree · ${d.branchName || state.diffJobId}`
@@ -1833,12 +1841,11 @@
 
   $("cfgWorkspaceSelect").onchange = () => {
     const next = $("cfgWorkspaceSelect").value || "";
-    state.settingsWorkspace = next;
     if (next && state.viewScope === "project") {
-      state.browseWorkspace = next;
-      pollNow(true, { fast: true });
+      selectBrowseProject(next);
       return;
     }
+    state.settingsWorkspace = next;
     renderSettingsPopover();
     if (next) loadSettingsWorkspaceConfig(next);
   };
@@ -1908,10 +1915,7 @@
         state.settingsWorkspace = next;
       }
       if (state.viewScope === "session") {
-        state.diffJobId = "";
-        state.diffWorkspace = "";
-        state.diffLoadedForWs = "";
-        state.expandedDiffFiles.clear();
+        resetDiffState(true);
       }
       pollNow(true, { fast: true });
     });

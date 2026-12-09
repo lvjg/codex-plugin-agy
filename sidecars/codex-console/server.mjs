@@ -30,11 +30,11 @@ import { isMainModule } from "../../scripts/lib/process.mjs";
 import { listKnownProjects } from "../../scripts/lib/projects.mjs";
 import {
   computeJobElapsedMs,
-  getConfig,
   getJob,
   isJobActive,
   listJobs,
   listJobsByConversation,
+  loadState,
   normalizePersistedJob,
   readLogTail,
   setConfig,
@@ -389,9 +389,10 @@ export function createConsoleApi(options = {}) {
       };
     }
 
-    const config = getConfig(workspaceRoot);
+    const wsState = loadState(workspaceRoot);
+    const config = wsState.config;
     const workingTree = getWorkingTreeForStatus(workspaceRoot, { fast, forceRefresh });
-    const jobs = listJobs(workspaceRoot)
+    const jobs = wsState.jobs
       .map((j) => normalizePersistedJob(j))
       .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
       .map((j) =>
@@ -821,17 +822,22 @@ export function createConsoleApi(options = {}) {
   };
 }
 
+function assignJsonObject(target, raw) {
+  if (typeof raw !== "string" || !raw.trim()) return;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      Object.assign(target, parsed);
+    }
+  } catch {
+    // Ignore malformed JSON string payload.
+  }
+}
+
 export function extractSdkParams(req) {
   const out = {};
-  if (typeof req === "string" && req.trim()) {
-    try {
-      const parsed = JSON.parse(req);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        Object.assign(out, parsed);
-      }
-    } catch {
-      // Ignore malformed string payload.
-    }
+  if (typeof req === "string") {
+    assignJsonObject(out, req);
     return out;
   }
   if (req && typeof req === "object" && !Array.isArray(req)) {
@@ -846,15 +852,8 @@ export function extractSdkParams(req) {
     }
     if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
       Object.assign(out, req.body);
-    } else if (typeof req.body === "string" && req.body.trim()) {
-      try {
-        const parsed = JSON.parse(req.body);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          Object.assign(out, parsed);
-        }
-      } catch {
-        // Ignore malformed string body.
-      }
+    } else if (typeof req.body === "string") {
+      assignJsonObject(out, req.body);
     }
     if (typeof req.url === "string" && req.url.includes("?")) {
       try {

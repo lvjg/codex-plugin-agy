@@ -402,22 +402,33 @@ export function computeWorkingTreeFingerprint(cwd) {
   return hasher.digest("hex");
 }
 
-function parsePorcelainPaths(stdout) {
-  const filePaths = [];
+function nonGitWorkingTree() {
+  return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+}
+
+function parsePorcelainEntries(stdout) {
+  const entries = [];
   for (const rawLine of (stdout || "").split(/\r?\n/)) {
     if (!rawLine || rawLine.length < 4) continue;
-    let fp = rawLine.slice(3).trim();
-    if (fp.includes(" -> ")) fp = fp.split(" -> ").pop().trim();
-    if (fp.startsWith('"') && fp.endsWith('"')) {
+    const xy = rawLine.slice(0, 2);
+    let filePath = rawLine.slice(3).trim();
+    if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").pop().trim();
+    if (filePath.startsWith('"') && filePath.endsWith('"')) {
       try {
-        fp = JSON.parse(fp);
+        filePath = JSON.parse(filePath);
       } catch {
         // Keep raw path.
       }
     }
-    if (fp) filePaths.push(fp);
+    if (!filePath) continue;
+    let status = "M";
+    if (xy === "??") status = "?";
+    else if (xy.includes("D")) status = "D";
+    else if (xy.includes("A")) status = "A";
+    else if (xy.includes("R")) status = "R";
+    entries.push({ path: filePath, status });
   }
-  return filePaths;
+  return entries;
 }
 
 function parseNumstatTotals(stdout) {
@@ -435,19 +446,19 @@ function parseNumstatTotals(stdout) {
 
 export function computeWorkingTreeSummary(targetDir) {
   if (!targetDir || !fs.existsSync(targetDir)) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    return nonGitWorkingTree();
   }
   if (!hasDotGitMarker(targetDir)) {
     const check = git(targetDir, ["rev-parse", "--is-inside-work-tree"], { timeout: 3_500 });
     if (check.error || check.status !== 0 || check.stdout.trim() !== "true") {
-      return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+      return nonGitWorkingTree();
     }
   }
   const stRes = git(targetDir, ["status", "--porcelain=v1"], { timeout: 3_500, maxBuffer: 2 * 1024 * 1024 });
   if (stRes.error || stRes.status !== 0) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    return nonGitWorkingTree();
   }
-  const filePaths = parsePorcelainPaths(stRes.stdout);
+  const filePaths = parsePorcelainEntries(stRes.stdout).map((e) => e.path);
   let added = 0;
   let deleted = 0;
   if (filePaths.length > 0) {
@@ -468,19 +479,19 @@ export function computeWorkingTreeSummary(targetDir) {
 
 export async function computeWorkingTreeSummaryAsync(targetDir) {
   if (!targetDir || !fs.existsSync(targetDir)) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    return nonGitWorkingTree();
   }
   if (!hasDotGitMarker(targetDir)) {
     const check = await gitAsync(targetDir, ["rev-parse", "--is-inside-work-tree"]);
     if (!check.ok || check.stdout.trim() !== "true") {
-      return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+      return nonGitWorkingTree();
     }
   }
   const stRes = await gitAsync(targetDir, ["status", "--porcelain=v1"]);
   if (!stRes.ok) {
-    return { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    return nonGitWorkingTree();
   }
-  const filePaths = parsePorcelainPaths(stRes.stdout);
+  const filePaths = parsePorcelainEntries(stRes.stdout).map((e) => e.path);
   let added = 0;
   let deleted = 0;
   if (filePaths.length > 0) {
@@ -513,26 +524,7 @@ export function computeGitDiffSummary(targetDir) {
 
   const hasHead = git(targetDir, ["rev-parse", "--verify", "HEAD"], { timeout: 3_500 }).status === 0;
   const stRes = git(targetDir, ["status", "--porcelain=v1", "-uall"], { timeout: 3_500, maxBuffer: 2 * 1024 * 1024 });
-  const statusMap = new Map();
-  for (const rawLine of (stRes.stdout || "").split(/\r?\n/)) {
-    if (!rawLine || rawLine.length < 4) continue;
-    const xy = rawLine.slice(0, 2);
-    let filePath = rawLine.slice(3).trim();
-    if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").pop().trim();
-    if (filePath.startsWith('"') && filePath.endsWith('"')) {
-      try {
-        filePath = JSON.parse(filePath);
-      } catch {
-        // Keep raw path.
-      }
-    }
-    if (!filePath) continue;
-    if (xy === "??") statusMap.set(filePath, "?");
-    else if (xy.includes("D")) statusMap.set(filePath, "D");
-    else if (xy.includes("A")) statusMap.set(filePath, "A");
-    else if (xy.includes("R")) statusMap.set(filePath, "R");
-    else statusMap.set(filePath, "M");
-  }
+  const statusMap = new Map(parsePorcelainEntries(stRes.stdout).map((e) => [e.path, e.status]));
 
   const numRes = git(targetDir, hasHead ? ["diff", "HEAD", "--numstat"] : ["diff", "--numstat"], {
     timeout: 3_500,

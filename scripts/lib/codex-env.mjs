@@ -210,45 +210,59 @@ export function resolveCodexHomeDir(codexConfigPath = undefined) {
   return process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
 }
 
-const tomlDefaultsCache = { path: "", mtimeMs: 0, size: 0, defaults: null };
+function readCachedFile(cache, filePath, parse, fallback) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (
+      cache.loaded &&
+      cache.path === filePath &&
+      cache.mtimeMs === stat.mtimeMs &&
+      cache.size === stat.size
+    ) {
+      return cache.value;
+    }
+    const value = parse(fs.readFileSync(filePath, "utf8"));
+    cache.path = filePath;
+    cache.mtimeMs = stat.mtimeMs;
+    cache.size = stat.size;
+    cache.value = value;
+    cache.loaded = true;
+    return value;
+  } catch {
+    return typeof fallback === "function" ? fallback() : fallback;
+  }
+}
+
+const tomlDefaultsCache = { path: "", mtimeMs: 0, size: 0, value: null, loaded: false };
 
 export function readTomlDefaults(
   configPath = process.env.CODEX_CONFIG_PATH ?? path.join(resolveCodexHomeDir(), "config.toml")
 ) {
-  try {
-    const stat = fs.statSync(configPath);
-    if (
-      tomlDefaultsCache.path === configPath &&
-      tomlDefaultsCache.mtimeMs === stat.mtimeMs &&
-      tomlDefaultsCache.size === stat.size &&
-      tomlDefaultsCache.defaults
-    ) {
-      return { ...tomlDefaultsCache.defaults };
-    }
-    const defaults = { model: null, effort: null, serviceTier: null, modelProvider: null };
-    const raw = fs.readFileSync(configPath, "utf8");
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("[")) {
-        break;
+  const empty = () => ({ model: null, effort: null, serviceTier: null, modelProvider: null });
+  const defaults = readCachedFile(
+    tomlDefaultsCache,
+    configPath,
+    (raw) => {
+      const parsed = empty();
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("[")) {
+          break;
+        }
+        const mModel = trimmed.match(/^model\s*=\s*"([^"]+)"/);
+        if (mModel) parsed.model = mModel[1];
+        const mEff = trimmed.match(/^model_reasoning_effort\s*=\s*"([^"]+)"/);
+        if (mEff) parsed.effort = mEff[1];
+        const mTier = trimmed.match(/^service_tier\s*=\s*"([^"]+)"/);
+        if (mTier) parsed.serviceTier = mTier[1];
+        const mProv = trimmed.match(/^model_provider\s*=\s*"([^"]+)"/);
+        if (mProv) parsed.modelProvider = mProv[1];
       }
-      const mModel = trimmed.match(/^model\s*=\s*"([^"]+)"/);
-      if (mModel) defaults.model = mModel[1];
-      const mEff = trimmed.match(/^model_reasoning_effort\s*=\s*"([^"]+)"/);
-      if (mEff) defaults.effort = mEff[1];
-      const mTier = trimmed.match(/^service_tier\s*=\s*"([^"]+)"/);
-      if (mTier) defaults.serviceTier = mTier[1];
-      const mProv = trimmed.match(/^model_provider\s*=\s*"([^"]+)"/);
-      if (mProv) defaults.modelProvider = mProv[1];
-    }
-    tomlDefaultsCache.path = configPath;
-    tomlDefaultsCache.mtimeMs = stat.mtimeMs;
-    tomlDefaultsCache.size = stat.size;
-    tomlDefaultsCache.defaults = defaults;
-    return { ...defaults };
-  } catch {
-    return { model: null, effort: null, serviceTier: null, modelProvider: null };
-  }
+      return parsed;
+    },
+    empty
+  );
+  return { ...defaults };
 }
 
 export function readLocalAuthPresence(codexConfigPath = undefined, defaults = {}) {
@@ -285,42 +299,32 @@ export function cleanNativeThreadName(raw) {
   return s.replace(/^Codex Bridge Task:\s*/i, "").trim();
 }
 
-const sessionIndexCache = { path: "", mtimeMs: 0, size: 0, titles: new Map() };
+const sessionIndexCache = { path: "", mtimeMs: 0, size: 0, value: new Map(), loaded: false };
 
 export function readCodexSessionTitles(codexConfigPath = undefined) {
   const indexPath = path.join(resolveCodexHomeDir(codexConfigPath), "session_index.jsonl");
-  try {
-    const stat = fs.statSync(indexPath);
-    if (
-      sessionIndexCache.path === indexPath &&
-      sessionIndexCache.mtimeMs === stat.mtimeMs &&
-      sessionIndexCache.size === stat.size
-    ) {
-      return sessionIndexCache.titles;
-    }
-    const raw = fs.readFileSync(indexPath, "utf8");
-    const titles = new Map();
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const obj = JSON.parse(line);
-        const id = typeof obj?.id === "string" ? obj.id.trim() : "";
-        const name = cleanNativeThreadName(obj?.thread_name);
-        if (id && name) {
-          titles.set(id, name);
+  return readCachedFile(
+    sessionIndexCache,
+    indexPath,
+    (raw) => {
+      const titles = new Map();
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          const obj = JSON.parse(line);
+          const id = typeof obj?.id === "string" ? obj.id.trim() : "";
+          const name = cleanNativeThreadName(obj?.thread_name);
+          if (id && name) {
+            titles.set(id, name);
+          }
+        } catch {
+          // Skip malformed JSONL line.
         }
-      } catch {
-        // Skip malformed JSONL line.
       }
-    }
-    sessionIndexCache.path = indexPath;
-    sessionIndexCache.mtimeMs = stat.mtimeMs;
-    sessionIndexCache.size = stat.size;
-    sessionIndexCache.titles = titles;
-    return titles;
-  } catch {
-    return new Map();
-  }
+      return titles;
+    },
+    () => new Map()
+  );
 }
 
 export function normalizeModelList(response) {
@@ -356,30 +360,16 @@ export function normalizeModelList(response) {
   return result;
 }
 
-const modelsFileCache = { path: "", mtimeMs: 0, size: 0, models: null };
+const modelsFileCache = { path: "", mtimeMs: 0, size: 0, value: null, loaded: false };
 
 export function readLocalModelsCache(codexConfigPath = undefined) {
   const cachePath = path.join(resolveCodexHomeDir(codexConfigPath), "models_cache.json");
-  try {
-    const stat = fs.statSync(cachePath);
-    if (
-      modelsFileCache.path === cachePath &&
-      modelsFileCache.mtimeMs === stat.mtimeMs &&
-      modelsFileCache.size === stat.size &&
-      Array.isArray(modelsFileCache.models)
-    ) {
-      return modelsFileCache.models;
-    }
-    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
-    const models = normalizeModelList(parsed);
-    modelsFileCache.path = cachePath;
-    modelsFileCache.mtimeMs = stat.mtimeMs;
-    modelsFileCache.size = stat.size;
-    modelsFileCache.models = models;
-    return models;
-  } catch {
-    return null;
-  }
+  return readCachedFile(
+    modelsFileCache,
+    cachePath,
+    (raw) => normalizeModelList(JSON.parse(raw)),
+    null
+  );
 }
 
 function normalizeRateWindow(rawWindow) {
