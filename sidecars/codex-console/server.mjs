@@ -945,6 +945,12 @@ async function start() {
         return sendJson(out?.statusCode ?? 200, out);
       }
 
+      if (pathname === "/preload.js" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
+        res.end("/* standalone mode: no host preload */\n");
+        return;
+      }
+
       const staticEntry = STATIC_FILES[pathname] ?? STATIC_FILES["/"];
       res.writeHead(200, { "Content-Type": staticEntry[1], "Cache-Control": "no-store" });
       res.end(readPublicCached(staticEntry[0]));

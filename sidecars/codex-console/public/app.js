@@ -891,14 +891,25 @@
     return "";
   }
 
-  function renderLiveCard(job) {
+  function getJobRepoLabel(job, nameCounts) {
+    const name = job.workspaceName || "";
+    if (!name) return "";
+    if ((nameCounts.get(name) || 0) > 1 && job.workspaceRoot) {
+      const parts = String(job.workspaceRoot).split("/").filter(Boolean);
+      if (parts.length >= 2) return `${parts[parts.length - 2]} / ${name}`;
+    }
+    return name;
+  }
+
+  function renderLiveCard(job, repoNameCounts) {
     const headline = getJobHeadline(job);
     const kb = getKindBadge(job);
     const isWaiting = job.status === "awaiting_input";
     const tok = formatTokens(job.tokenUsage);
     const startAttr = job.startedAt ? ` data-live-start="${esc(job.startedAt)}"` : "";
     const events = Array.isArray(job.recentEvents) ? job.recentEvents.slice(-8) : [];
-    const showRepoPill = state.viewScope === "session" && job.workspaceName && (job.isCrossProject || !state.hostWorkspace);
+    const repoLabel = getJobRepoLabel(job, repoNameCounts);
+    const showRepoPill = state.viewScope === "session" && repoLabel && (job.isCrossProject || !state.hostWorkspace || (repoNameCounts.get(job.workspaceName) || 0) > 1);
 
     let bodyHtml = renderStepper(events, job.jobId, job.lastEvent || "正在执行任务…");
 
@@ -951,7 +962,7 @@
               <div class="live-tags">
                 <span class="pill ${esc(kb.cls)}">${kb.icon}<span>${esc(kb.label)}</span></span>
                 <span class="pill ${isWaiting ? "rose" : "amber"}">${isWaiting ? "待确认" : "运行中"}</span>
-                ${showRepoPill ? `<span class="pill sky">${ICONS.folder}<span>${esc(job.workspaceName)}</span></span>` : ""}
+                ${showRepoPill ? `<span class="pill sky" title="${esc(job.workspaceRoot || repoLabel)}">${ICONS.folder}<span>${esc(repoLabel)}</span></span>` : ""}
                 ${job.model ? `<span class="pill neutral" style="font-family:var(--mono);">${esc(job.model)}${job.effort ? " · " + esc(job.effort) : ""}</span>` : ""}
               </div>
             </div>
@@ -967,16 +978,17 @@
     </article>`;
   }
 
-  function renderHistoryRow(job) {
+  function renderHistoryRow(job, repoNameCounts) {
     const isExpanded = state.expandedJobs.has(job.jobId);
     const headline = getJobHeadline(job);
     const kb = getKindBadge(job);
     const icoSvg = job.status === "completed" ? ICONS.ok : (job.status === "cancelled" ? ICONS.stop : ICONS.err);
     const relTime = formatRelativeTime(job.completedAt || job.updatedAt || job.startedAt);
-    const showRepoPill = state.viewScope === "session" && job.workspaceName && (job.isCrossProject || !state.hostWorkspace);
+    const repoLabel = getJobRepoLabel(job, repoNameCounts);
+    const showRepoPill = state.viewScope === "session" && repoLabel && (job.isCrossProject || !state.hostWorkspace || (repoNameCounts.get(job.workspaceName) || 0) > 1);
 
     const chips = [`<span class="pill ${esc(kb.cls)}">${kb.icon}<span>${esc(kb.label)}</span></span>`];
-    if (showRepoPill) chips.push(`<span class="pill sky">${ICONS.folder}<span>${esc(job.workspaceName)}</span></span>`);
+    if (showRepoPill) chips.push(`<span class="pill sky" title="${esc(job.workspaceRoot || repoLabel)}">${ICONS.folder}<span>${esc(repoLabel)}</span></span>`);
     if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
       const findings = job.structuredReview.findings;
       if (findings.length > 0) {
@@ -1178,6 +1190,14 @@
     if (focusSnapshot && !forceRender) return;
 
     const pool = getPrimaryJobPool(data);
+    const repoPathsByName = new Map();
+    for (const j of pool) {
+      if (j.workspaceName && j.workspaceRoot) {
+        if (!repoPathsByName.has(j.workspaceName)) repoPathsByName.set(j.workspaceName, new Set());
+        repoPathsByName.get(j.workspaceName).add(j.workspaceRoot);
+      }
+    }
+    const repoNameCounts = new Map([...repoPathsByName.entries()].map(([name, paths]) => [name, paths.size]));
     const liveJobs = pool.filter((j) => j.status === "running" || j.status === "awaiting_input");
     const historyJobs = pool.filter((j) => j.status !== "running" && j.status !== "awaiting_input");
     const projects = Array.isArray(data.projects) ? data.projects : [];
@@ -1191,7 +1211,7 @@
           <span class="zone-title" style="color:var(--amber);">${ICONS.pulse}<span>进行中</span></span>
           <span class="zone-count">${liveJobs.length}</span>
         </div>
-        <div class="live-list">${liveJobs.map(renderLiveCard).join("")}</div>
+        <div class="live-list">${liveJobs.map((j) => renderLiveCard(j, repoNameCounts)).join("")}</div>
       </div>`;
     }
 
@@ -1212,7 +1232,7 @@
           <span class="zone-title">${ICONS.clock}<span>${isSessionMode ? "本会话任务记录" : "项目任务历史"}</span></span>
           <span class="zone-count">${historyJobs.length}</span>
         </div>
-        <div class="history-group">${historyJobs.slice(0, 20).map(renderHistoryRow).join("")}</div>
+        <div class="history-group">${historyJobs.slice(0, 20).map((j) => renderHistoryRow(j, repoNameCounts)).join("")}</div>
       </div>`;
     }
 
@@ -1698,6 +1718,15 @@
       const data = await r.json();
       if (seq !== state.pollSeq) return;
       state.lastStatus = data;
+      // Standalone browser fallback (no host conversationId): auto-pick first tracked project with history.
+      if (!convId && state.viewScope === "project" && !state.browseWorkspace && Array.isArray(data.projects) && data.projects.length > 0) {
+        const first = data.projects.find((p) => (p.jobCount || 0) > 0) || data.projects[0];
+        if (first?.path) {
+          state.browseWorkspace = first.path;
+          pollNow(true, { fast: true });
+          return;
+        }
+      }
       if (data.workspaceRoot) {
         if (data.config) state.settingsConfigByWs.set(data.workspaceRoot, data.config);
         state.statusCacheByWs.set(data.workspaceRoot, {
@@ -1810,23 +1839,18 @@
     if (!document.hidden) pollNow(false);
   });
 
-  // Bootstrap (zero-process initial load; models & quota fetched lazily on demand)
-  if (window.sidecar && typeof window.sidecar.getWorkspaceUris === "function") {
-    window.sidecar.getWorkspaceUris()
-      .then((uris) => {
-        if (Array.isArray(uris) && uris.length > 0) state.hostWorkspace = uris[0];
-        pollNow(true, { fast: true });
-      })
-      .catch(() => pollNow(true, { fast: true }));
-  } else {
-    pollNow(true, { fast: true });
-  }
+  // Bootstrap: poll immediately with synchronous window.sidecar.conversationId so
+  // initial render never stalls waiting on host workspace-change push.
+  pollNow(true, { fast: true });
 
   if (window.sidecar && typeof window.sidecar.onWorkspaceChange === "function") {
     window.sidecar.onWorkspaceChange((uris) => {
       const next = Array.isArray(uris) && uris.length > 0 ? uris[0] : "";
+      if (next === state.hostWorkspace) return;
       state.hostWorkspace = next;
-      state.settingsWorkspace = next;
+      if (!state.settingsWorkspace || state.viewScope === "session") {
+        state.settingsWorkspace = next;
+      }
       if (state.viewScope === "session") {
         state.diffJobId = "";
         state.diffWorkspace = "";

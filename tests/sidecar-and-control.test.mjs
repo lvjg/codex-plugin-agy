@@ -461,6 +461,13 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.equal(afterResetEcho.turnModel, null);
     assert.equal(afterResetEcho.turnEffort, null);
     assert.equal(afterResetEcho.turnServiceTier, null);
+
+    // 6. Sidecar HTML must load /preload.js before /app.js so window.sidecar (conversationId, token fetch, theme) initializes
+    const uiHtml = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "index.html"), "utf8");
+    const preloadIdx = uiHtml.indexOf('<script src="/preload.js"></script>');
+    const appIdx = uiHtml.indexOf('<script src="/app.js"></script>');
+    assert.ok(preloadIdx > 0, "public/index.html must include /preload.js");
+    assert.ok(appIdx > preloadIdx, "public/index.html must load /preload.js before /app.js");
   } finally {
     await api.close();
     await manager.close();
