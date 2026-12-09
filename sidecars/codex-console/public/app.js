@@ -9,6 +9,7 @@
   const state = {
     activeView: "jobs", // jobs | diff
     viewScope: "session", // session | project
+    userPickedScope: false,
     hostWorkspace: "",
     browseWorkspace: "",
     settingsWorkspace: "",
@@ -17,7 +18,9 @@
     pollSeq: 0,
     settingsOpen: false,
     versionDismissed: false,
-    conversationId: (window.sidecar && window.sidecar.conversationId) || "",
+    initialUiRevision: "",
+    uiStale: false,
+    conversationId: "",
     models: [],
     lastStatus: null,
     diffJobId: "",
@@ -90,10 +93,31 @@
   ];
 
   // ── Core State, Transport & Formatting Helpers ──
+  function readHostConversationId() {
+    if (window.sidecar && typeof window.sidecar.conversationId === "string" && window.sidecar.conversationId.trim()) {
+      return window.sidecar.conversationId.trim();
+    }
+    const injected = window.__ANTIGRAVITY_SIDECAR_CONFIG__;
+    if (injected && typeof injected.conversationId === "string" && injected.conversationId.trim()) {
+      return injected.conversationId.trim();
+    }
+    const rawSearch =
+      (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === "string" && window.__ANTIGRAVITY_SIDECAR_SEARCH__) ||
+      window.location.search ||
+      "";
+    if (rawSearch) {
+      try {
+        const fromQuery = new URLSearchParams(rawSearch.startsWith("?") ? rawSearch : `?${rawSearch}`).get("conversationId");
+        if (fromQuery && fromQuery.trim()) return fromQuery.trim();
+      } catch {
+        // Ignore malformed search query.
+      }
+    }
+    return "";
+  }
+
   function syncConversationId() {
-    const live = (window.sidecar && typeof window.sidecar.conversationId === "string")
-      ? window.sidecar.conversationId.trim()
-      : "";
+    const live = readHostConversationId();
     if (live) {
       state.conversationId = live;
     }
@@ -447,21 +471,38 @@
 
   function renderVersionBanner(data) {
     const el = $("versionBanner");
-    if (!data || state.versionDismissed || data.serverVersion === EXPECTED_SERVER_VERSION) {
+    if (!data || state.versionDismissed) {
       el.className = "alert warn";
       el.innerHTML = "";
       return;
     }
-    const srv = data.serverVersion ? `服务端 ${data.serverVersion}` : "旧版服务端";
+    const serverMismatch = data.serverVersion !== EXPECTED_SERVER_VERSION;
+    const uiUpdated = Boolean(state.uiStale);
+    if (!serverMismatch && !uiUpdated) {
+      el.className = "alert warn";
+      el.innerHTML = "";
+      return;
+    }
+    const title = serverMismatch
+      ? `后台服务版本未同步（${data.serverVersion ? `服务端 ${data.serverVersion}` : "旧版服务端"}）`
+      : "控制台前端已更新";
+    const desc = serverMismatch
+      ? "跨项目会话聚合、原地重命名与默认参数持久化需要重启 Sidecar 服务。请在插件管理中重载 <code>codex-bridge</code> 或重启 Antigravity。"
+      : "检测到新版控制台页面，关闭并重新打开右侧「Codex 控制台」标签页（或点击重载）即可生效。";
     el.className = "alert warn show";
     el.innerHTML = `<div class="alert-main">
       ${ICONS.plug}
       <div>
-        <div class="alert-title">后台服务版本未同步（${esc(srv)}）</div>
-        <div class="alert-desc">跨项目会话聚合、原地重命名与默认参数持久化需要重启 Sidecar 服务。请在插件管理中重载 <code>codex-bridge</code> 或重启 Antigravity。</div>
+        <div class="alert-title">${esc(title)}</div>
+        <div class="alert-desc">${desc}</div>
       </div>
     </div>
-    <button class="alert-close" id="dismissVersionBtn" type="button" title="暂时关闭提示">${ICONS.close}</button>`;
+    <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+      ${uiUpdated ? '<button class="btn xs soft" id="reloadUiBtn" type="button">重载</button>' : ""}
+      <button class="alert-close" id="dismissVersionBtn" type="button" title="暂时关闭提示">${ICONS.close}</button>
+    </div>`;
+    const reloadBtn = $("reloadUiBtn");
+    if (reloadBtn) reloadBtn.onclick = () => window.location.reload();
     const closeBtn = $("dismissVersionBtn");
     if (closeBtn) {
       closeBtn.onclick = () => {
@@ -705,7 +746,7 @@
       ? (typeof data.conversationActiveCount === "number" ? data.conversationActiveCount : (data.activeCount || 0))
       : (data.sameWorkspaceActiveCount || 0);
     const pool = getPrimaryJobPool(data);
-    const uniqueRepos = [...new Set(pool.map((j) => j.workspaceName).filter(Boolean))];
+    const uniqueRepos = [...new Set(pool.map((j) => j.workspaceRoot || j.workspaceName).filter(Boolean))];
     const curWs = state.browseWorkspace || data.workspaceRoot || "";
 
     if (document.activeElement && document.activeElement.id === "ctxProjectSelect") {
@@ -735,10 +776,14 @@
         ${subText ? `<span class="ctx-sub" title="${esc(data.workspaceRoot || subText)}">${esc(subText)}</span>` : ""}
       </div>`;
     } else {
+      const hasMatchedProject = Boolean(curWs && projects.some((p) => p.path === curWs));
+      const placeholderOpt = projects.length > 0 && !hasMatchedProject
+        ? '<option value="" disabled selected>请选择项目…</option>'
+        : "";
       leftHtml = `<div class="ctx-left">
         <span class="ctx-dot ${activeCount > 0 ? "live" : ""}"></span>
         <div class="ctx-select-wrap">
-          <select class="ctx-select" id="ctxProjectSelect" aria-label="选择要浏览的项目">${buildProjectOptionsHtml(projects, data.workspaceName)}</select>
+          <select class="ctx-select" id="ctxProjectSelect" aria-label="选择要浏览的项目">${placeholderOpt}${buildProjectOptionsHtml(projects, data.workspaceName)}</select>
           <svg class="select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
         </div>
       </div>`;
@@ -756,13 +801,14 @@
     const projSel = $("ctxProjectSelect");
     if (projSel) {
       if (curWs && [...projSel.options].some((o) => o.value === curWs)) projSel.value = curWs;
-      projSel.onchange = () => selectBrowseProject(projSel.value);
+      projSel.onchange = () => { if (projSel.value) selectBrowseProject(projSel.value); };
     }
 
     strip.querySelectorAll("[data-view-scope]").forEach((btn) => {
       btn.onclick = () => {
         const next = btn.getAttribute("data-view-scope") || "session";
         if (next === state.viewScope) return;
+        state.userPickedScope = true;
         state.viewScope = next;
         if (next === "project" && !state.browseWorkspace) {
           state.browseWorkspace = state.hostWorkspace
@@ -782,6 +828,7 @@
   }
 
   function selectBrowseProject(nextPath) {
+    state.userPickedScope = true;
     state.viewScope = "project";
     state.browseWorkspace = nextPath || "";
     state.settingsWorkspace = nextPath || "";
@@ -1705,6 +1752,7 @@
     const seq = ++state.pollSeq;
     const prevConv = state.conversationId;
     const convId = syncConversationId();
+    if (!prevConv && convId && !state.userPickedScope) state.viewScope = "session";
     if (!convId && state.viewScope === "session") state.viewScope = "project";
     const ws = getTargetWorkspaceForPoll();
     const qs = [];
@@ -1717,6 +1765,10 @@
       const r = await apiFetch("/api/status" + (qs.length ? "?" + qs.join("&") : ""));
       const data = await r.json();
       if (seq !== state.pollSeq) return;
+      if (typeof data.uiRevision === "string" && data.uiRevision) {
+        if (!state.initialUiRevision) state.initialUiRevision = data.uiRevision;
+        else if (data.uiRevision !== state.initialUiRevision) state.uiStale = true;
+      }
       state.lastStatus = data;
       // Standalone browser fallback (no host conversationId): auto-pick first tracked project with history.
       if (!convId && state.viewScope === "project" && !state.browseWorkspace && Array.isArray(data.projects) && data.projects.length > 0) {
@@ -1798,6 +1850,10 @@
   $("cfgResetBtn").onclick = () => saveWorkspaceConfig({ defaultModel: null, defaultEffort: null, defaultServiceTier: null });
 
   $("refreshBtn").onclick = async () => {
+    if (state.uiStale) {
+      window.location.reload();
+      return;
+    }
     const btn = $("refreshBtn");
     btn.classList.add("spin");
     await pollNow(true, { fast: false, refresh: true });

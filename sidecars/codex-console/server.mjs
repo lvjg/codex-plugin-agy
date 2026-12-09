@@ -64,6 +64,26 @@ const STATIC_FILES = {
 };
 
 const staticCache = new Map();
+const UI_REV_CACHE_TTL_MS = 2_000;
+let uiRevisionCache = { checkedAt: 0, revision: "" };
+
+function getUiRevision() {
+  const now = Date.now();
+  if (uiRevisionCache.revision && now - uiRevisionCache.checkedAt < UI_REV_CACHE_TTL_MS) {
+    return uiRevisionCache.revision;
+  }
+  const parts = [];
+  for (const [file] of Object.values(STATIC_FILES)) {
+    try {
+      parts.push(String(Math.trunc(fs.statSync(path.join(PUBLIC_DIR, file)).mtimeMs)));
+    } catch {
+      parts.push("0");
+    }
+  }
+  uiRevisionCache = { checkedAt: now, revision: parts.join("-") };
+  return uiRevisionCache.revision;
+}
+
 function readPublicCached(filename) {
   const fp = path.join(PUBLIC_DIR, filename);
   const mtimeMs = fs.statSync(fp).mtimeMs;
@@ -343,6 +363,7 @@ export function createConsoleApi(options = {}) {
 
     const basePayload = {
       serverVersion: CONSOLE_API_VERSION,
+      uiRevision: getUiRevision(),
       now: Math.floor(nowMs / 1000),
       defaults,
       projects,

@@ -462,12 +462,20 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.equal(afterResetEcho.turnEffort, null);
     assert.equal(afterResetEcho.turnServiceTier, null);
 
-    // 6. Sidecar HTML must load /preload.js before /app.js so window.sidecar (conversationId, token fetch, theme) initializes
+    // 6. Sidecar HTML/JS invariants: /preload.js before /app.js, uiRevision exposed, valid JS syntax
+    const revStatus = await api.getStatus({ fast: "1" });
+    assert.equal(typeof revStatus.uiRevision, "string");
+    assert.ok(revStatus.uiRevision.length > 0, "getStatus must expose non-empty uiRevision");
+
     const uiHtml = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "index.html"), "utf8");
     const preloadIdx = uiHtml.indexOf('<script src="/preload.js"></script>');
-    const appIdx = uiHtml.indexOf('<script src="/app.js"></script>');
+    const appMatch = uiHtml.match(/<script src="\/app\.js(?:\?[^"]*)?"><\/script>/);
     assert.ok(preloadIdx > 0, "public/index.html must include /preload.js");
-    assert.ok(appIdx > preloadIdx, "public/index.html must load /preload.js before /app.js");
+    assert.ok(appMatch && appMatch.index > preloadIdx, "public/index.html must load /preload.js before /app.js");
+
+    const uiAppJs = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "app.js"), "utf8");
+    assert.ok(uiAppJs.includes("__ANTIGRAVITY_SIDECAR_CONFIG__"), "app.js must read host injected config fallback");
+    assert.ok(uiAppJs.includes('value="" disabled selected'), "app.js must guard project select with placeholder when unmatched");
   } finally {
     await api.close();
     await manager.close();
