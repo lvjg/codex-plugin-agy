@@ -1347,6 +1347,15 @@ export class CodexJobManager {
           live.capture.recentEvents.splice(0, live.capture.recentEvents.length - 30);
         }
       }
+      if (live.capture?.streamItems) {
+        live.capture.streamItems.push({
+          id: `steer_${Date.now()}`,
+          kind: "steer",
+          label: "纠偏",
+          text: guidance,
+          status: "completed"
+        });
+      }
       appendJobLog(live.logPath, `[steer] ${guidance}`);
       upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
       return {

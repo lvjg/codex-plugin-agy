@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 
 import { binaryAvailable } from "./process.mjs";
+import { formatShellCommand, serializeStreamItems } from "./turn-capture.mjs";
 
 const BUILTIN_PROVIDER_LABELS = new Map([
   ["openai", "OpenAI"],
@@ -325,6 +326,201 @@ export function readCodexSessionTitles(codexConfigPath = undefined) {
     },
     () => new Map()
   );
+}
+
+const rolloutPathCache = new Map(); // `${sessionsDir}:${threadId}` -> filePath | null
+const rolloutStreamCache = new Map(); // `${filePath}:${turnId}` -> { mtimeMs, size, items }
+
+function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
+  const cacheKey = `${sessionsDir}:${threadId}`;
+  const cached = rolloutPathCache.get(cacheKey);
+  if (cached && fs.existsSync(cached)) {
+    return cached;
+  }
+  const suffix = `-${threadId}.jsonl`;
+  const candidateDirs = [];
+  const baseMs = startedAt ? Date.parse(startedAt) : Date.now();
+  const anchorMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  for (const offsetDays of [0, -1, 1]) {
+    const d = new Date(anchorMs + offsetDays * 86_400_000);
+    const yyyy = String(d.getFullYear());
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    candidateDirs.push(path.join(sessionsDir, yyyy, mm, dd));
+  }
+  for (const dir of [...new Set(candidateDirs)]) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.endsWith(suffix)) {
+          const full = path.join(dir, name);
+          if (rolloutPathCache.size > 300) rolloutPathCache.clear();
+          rolloutPathCache.set(cacheKey, full);
+          return full;
+        }
+      }
+    } catch {
+      // Directory for that date does not exist.
+    }
+  }
+  return null;
+}
+
+function parseRolloutItemCompleted(item) {
+  if (!item || typeof item !== "object") return null;
+  const type = String(item.type ?? "");
+  const id = item.id ?? null;
+  if (type === "AgentMessage" || type === "agentMessage") {
+    const text = Array.isArray(item.content)
+      ? item.content.map((c) => c?.text ?? "").join("")
+      : String(item.text ?? "");
+    if (!text.trim()) return null;
+    return { id, kind: "message", phase: item.phase ?? null, text, status: "completed" };
+  }
+  if (type === "Reasoning" || type === "reasoning") {
+    const summaryArr = Array.isArray(item.summary_text)
+      ? item.summary_text
+      : Array.isArray(item.summary)
+        ? item.summary
+        : [];
+    const text = summaryArr.map((s) => String(s ?? "").trim()).filter(Boolean).join("\n\n");
+    if (!text) return null;
+    return { id, kind: "reasoning", phase: null, text, status: "completed" };
+  }
+  if (type === "Plan" || type === "plan") {
+    const text = String(item.text ?? "").trim();
+    if (!text) return null;
+    return { id, kind: "plan", phase: null, text, status: "completed" };
+  }
+  if (type === "CommandExecution" || type === "commandExecution") {
+    const cmd = formatShellCommand(item.command);
+    if (!cmd) return null;
+    const exitCode = typeof item.exit_code === "number"
+      ? item.exit_code
+      : (typeof item.exitCode === "number" ? item.exitCode : null);
+    const failed = (exitCode !== null && exitCode !== 0) || item.status === "failed";
+    const rawOut = String(item.aggregated_output ?? item.aggregatedOutput ?? "").trim();
+    const tail = failed && rawOut ? rawOut.split(/\r?\n/).filter((l) => l.trim()).slice(-6).join("\n").slice(-600) : null;
+    return {
+      id,
+      kind: "command",
+      phase: null,
+      text: cmd,
+      status: failed ? "failed" : "completed",
+      exitCode,
+      output: tail
+    };
+  }
+  if (type === "FileChange" || type === "fileChange") {
+    const files = (item.changes ?? []).map((c) => c?.path).filter(Boolean);
+    if (files.length === 0) return null;
+    return {
+      id,
+      kind: "file_change",
+      phase: null,
+      label: "修改文件",
+      text: files.join(", "),
+      files,
+      status: item.status === "failed" ? "failed" : "completed"
+    };
+  }
+  if (type === "SubAgentActivity" || type === "subAgentActivity") {
+    const labelTarget = item.agent_path || item.agentPath || item.agent_nickname || item.agentNickname || item.agent_thread_id || item.agentThreadId || "";
+    if (!labelTarget) return null;
+    return {
+      id,
+      kind: "subagent",
+      phase: null,
+      label: "子代理",
+      text: String(labelTarget),
+      status: item.kind === "completed" ? "completed" : "running"
+    };
+  }
+  if (type === "WebSearch" || type === "webSearch") {
+    const q = String(item.query ?? "").trim();
+    if (!q) return null;
+    return { id, kind: "tool", phase: null, label: "检索", text: q, status: "completed" };
+  }
+  if (type === "McpToolCall" || type === "mcpToolCall" || type === "DynamicToolCall" || type === "dynamicToolCall") {
+    const name = item.server ? `${item.server}/${item.tool}` : String(item.tool ?? "");
+    if (!name) return null;
+    return {
+      id,
+      kind: "tool",
+      phase: null,
+      label: "工具",
+      text: name,
+      status: item.status === "failed" ? "failed" : "completed"
+    };
+  }
+  return null;
+}
+
+export function readCodexRolloutStreamItems(
+  threadId,
+  { turnId = null, startedAt = null, codexConfigPath = undefined, isActive = false, finalMessage = "", reviewText = "" } = {}
+) {
+  if (!threadId || typeof threadId !== "string") {
+    return [];
+  }
+  const sessionsDir = path.join(resolveCodexHomeDir(codexConfigPath), "sessions");
+  const rolloutPath = findRolloutPathForThread(sessionsDir, threadId, startedAt);
+  if (!rolloutPath) {
+    return [];
+  }
+  try {
+    const stat = fs.statSync(rolloutPath);
+    const cacheKey = `${rolloutPath}:${turnId || ""}:${isActive ? "1" : "0"}`;
+    const hit = rolloutStreamCache.get(cacheKey);
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+      return hit.items;
+    }
+
+    const raw = fs.readFileSync(rolloutPath, "utf8");
+    const lines = raw.split(/\r?\n/);
+    const byTurn = new Map();
+    let lastTurnKey = "__default__";
+
+    for (const line of lines) {
+      if (!line || (!line.includes("item_completed") && !line.includes("task_started"))) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (obj?.type !== "event_msg" || !obj.payload) continue;
+      if (obj.payload.type === "task_started") {
+        const tid = obj.payload.turn_attribution?.turn_id || obj.payload.turn_id;
+        if (tid) lastTurnKey = tid;
+        continue;
+      }
+      if (obj.payload.type !== "item_completed") continue;
+      const itemTurnId = obj.payload.turn_id || lastTurnKey;
+      if (turnId && itemTurnId !== turnId) continue;
+      const parsed = parseRolloutItemCompleted(obj.payload.item);
+      if (!parsed) continue;
+      if (!byTurn.has(itemTurnId)) byTurn.set(itemTurnId, []);
+      const arr = byTurn.get(itemTurnId);
+      // Merge subagent updates sharing the same agent path/id without duplicating spam.
+      const existingIdx = parsed.id ? arr.findIndex((x) => x.id && x.id === parsed.id) : -1;
+      if (existingIdx !== -1) {
+        arr[existingIdx] = parsed;
+      } else {
+        arr.push(parsed);
+      }
+    }
+
+    const chosen = turnId
+      ? (byTurn.get(turnId) ?? [])
+      : (byTurn.get(lastTurnKey) ?? [...byTurn.values()].pop() ?? []);
+    const items = serializeStreamItems(chosen, { finalMessage, reviewText, isActive });
+
+    if (rolloutStreamCache.size > 120) rolloutStreamCache.clear();
+    rolloutStreamCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, items });
+    return items;
+  } catch {
+    return [];
+  }
 }
 
 export function normalizeModelList(response) {

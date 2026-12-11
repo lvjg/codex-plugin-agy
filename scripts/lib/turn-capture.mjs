@@ -63,8 +63,48 @@ export function registerThread(state, threadId, options = {}) {
 }
 
 const MAX_RECENT_EVENTS = 30;
-const MAX_STREAM_ITEMS = 24;
-const MAX_STREAM_TOTAL_CHARS = 48 * 1024;
+const MAX_STREAM_ITEMS = 80;
+const MAX_STREAM_TOTAL_CHARS = 64 * 1024;
+const MAX_CMD_OUTPUT_TAIL_CHARS = 600;
+
+export function formatShellCommand(rawCommand, maxLen = 220) {
+  let text = "";
+  if (Array.isArray(rawCommand)) {
+    if (
+      rawCommand.length >= 3 &&
+      /(?:^|\/)(?:z?sh|bash)$/.test(String(rawCommand[0] ?? "")) &&
+      (rawCommand[1] === "-lc" || rawCommand[1] === "-c")
+    ) {
+      text = rawCommand.slice(2).join(" ");
+    } else {
+      text = rawCommand.join(" ");
+    }
+  } else {
+    text = String(rawCommand ?? "");
+  }
+  text = text.trim();
+  const shellPrefix = text.match(/^(?:\/(?:usr\/)?bin\/)?(?:z?sh|bash)\s+-(?:l?c)\s+([\s\S]+)$/);
+  if (shellPrefix) {
+    text = shellPrefix[1].trim();
+    if (
+      (text.startsWith("'") && text.endsWith("'")) ||
+      (text.startsWith('"') && text.endsWith('"'))
+    ) {
+      text = text.slice(1, -1);
+    }
+  }
+  text = text.replace(/\r?\n+/g, " ; ").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  return text.length <= maxLen ? text : `${text.slice(0, maxLen - 1)}…`;
+}
+
+function trimCommandFailureTail(output) {
+  const s = String(output ?? "").trim();
+  if (!s) return null;
+  const lines = s.split(/\r?\n/).filter((l) => l.trim());
+  const tail = lines.slice(-6).join("\n");
+  return tail.length <= MAX_CMD_OUTPUT_TAIL_CHARS ? tail : tail.slice(-MAX_CMD_OUTPUT_TAIL_CHARS);
+}
 
 function isPrimaryThread(state, threadId) {
   return !threadId || threadId === state.threadId || threadId === state.rootThreadId;
@@ -82,6 +122,10 @@ function upsertStreamItem(state, id, kind, patch = {}) {
       phase: patch.phase ?? null,
       text: patch.text ?? "",
       status: patch.status ?? "streaming",
+      exitCode: patch.exitCode ?? null,
+      output: patch.output ?? null,
+      files: patch.files ?? null,
+      label: patch.label ?? null,
       _parts: kind === "reasoning" ? [] : null
     };
     state.streamItems.push(entry);
@@ -92,6 +136,10 @@ function upsertStreamItem(state, id, kind, patch = {}) {
     if (patch.phase !== undefined) entry.phase = patch.phase;
     if (patch.text !== undefined) entry.text = patch.text;
     if (patch.status !== undefined) entry.status = patch.status;
+    if (patch.exitCode !== undefined) entry.exitCode = patch.exitCode;
+    if (patch.output !== undefined) entry.output = patch.output;
+    if (patch.files !== undefined) entry.files = patch.files;
+    if (patch.label !== undefined) entry.label = patch.label;
   }
   return entry;
 }
@@ -106,9 +154,10 @@ function removeEmptyStreamItem(state, id) {
 function finalizeStreamItems(state) {
   for (let i = state.streamItems.length - 1; i >= 0; i -= 1) {
     const it = state.streamItems[i];
-    if (!String(it.text ?? "").trim()) {
+    const hasFiles = Array.isArray(it.files) && it.files.length > 0;
+    if (!String(it.text ?? "").trim() && !hasFiles) {
       state.streamItems.splice(i, 1);
-    } else if (it.status === "streaming") {
+    } else if (it.status === "streaming" || it.status === "running") {
       it.status = "completed";
     }
   }
@@ -121,14 +170,24 @@ export function serializeStreamItems(items, { finalMessage = "", reviewText = ""
   const cleaned = [];
   for (const it of items) {
     const text = String(it?.text ?? "");
-    if (!text.trim()) continue;
-    cleaned.push({
+    const files = Array.isArray(it?.files) && it.files.length > 0 ? it.files.slice(0, 12) : null;
+    if (!text.trim() && !files) continue;
+    const status =
+      (it.status === "streaming" || it.status === "running") && !isActive
+        ? "completed"
+        : (it.status || "completed");
+    const rec = {
       id: it.id ?? null,
       kind: it.kind || "message",
       phase: it.phase ?? null,
       text,
-      status: it.status === "streaming" && isActive ? "streaming" : "completed"
-    });
+      status
+    };
+    if (typeof it.exitCode === "number") rec.exitCode = it.exitCode;
+    if (typeof it.output === "string" && it.output.trim()) rec.output = it.output;
+    if (files) rec.files = files;
+    if (typeof it.label === "string" && it.label.trim()) rec.label = it.label;
+    cleaned.push(rec);
   }
   if (cleaned.length === 0) {
     return [];
@@ -145,11 +204,12 @@ export function serializeStreamItems(items, { finalMessage = "", reviewText = ""
   let remaining = MAX_STREAM_TOTAL_CHARS;
   for (let i = cleaned.length - 1; i >= 0 && kept.length < MAX_STREAM_ITEMS; i -= 1) {
     const entry = cleaned[i];
-    if (entry.text.length <= remaining) {
+    const cost = entry.text.length + (entry.output ? entry.output.length : 0);
+    if (cost <= remaining) {
       kept.push(entry);
-      remaining -= entry.text.length;
+      remaining -= cost;
     } else if (kept.length === 0) {
-      kept.push({ ...entry, text: entry.text.slice(-remaining) });
+      kept.push({ ...entry, text: entry.text.slice(-remaining), output: undefined });
       break;
     } else {
       break;
@@ -516,6 +576,49 @@ function recordItem(state, item, lifecycle, threadId = null) {
         agentRole: item.agentRole ?? null
       });
     }
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `sub_${subThreadId || state.streamItems.length + 1}`;
+      const targetLabel = item.agentPath || item.agentNickname || item.agentRole || item.name || subThreadId || "subagent";
+      const st = item.kind === "completed" || lifecycle === "completed" ? "completed" : "running";
+      upsertStreamItem(state, id, "subagent", { label: "子代理", text: String(targetLabel), status: st });
+    }
+    return;
+  }
+
+  if (item.type === "commandExecution") {
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `cmd_${state.streamItems.length + 1}`;
+      const cmd = formatShellCommand(item.command) || "Running command";
+      if (lifecycle === "started") {
+        upsertStreamItem(state, id, "command", { text: cmd, status: "running" });
+      } else {
+        const exitCode = typeof item.exitCode === "number" ? item.exitCode : null;
+        const failed = (exitCode !== null && exitCode !== 0) || item.status === "failed";
+        upsertStreamItem(state, id, "command", {
+          text: cmd,
+          status: failed ? "failed" : "completed",
+          exitCode,
+          output: failed ? trimCommandFailureTail(item.aggregatedOutput) : null
+        });
+      }
+    }
+    return;
+  }
+
+  if (item.type === "mcpToolCall" || item.type === "dynamicToolCall" || item.type === "webSearch") {
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `tool_${state.streamItems.length + 1}`;
+      const label = item.type === "webSearch" ? "检索" : "工具";
+      const text =
+        item.type === "webSearch"
+          ? shorten(item.query, 140) || "Web search"
+          : item.type === "mcpToolCall"
+            ? `${item.server}/${item.tool}`
+            : String(item.tool ?? "tool");
+      const status =
+        lifecycle === "started" ? "running" : item.status === "failed" ? "failed" : "completed";
+      upsertStreamItem(state, id, "tool", { label, text, status });
+    }
     return;
   }
 
@@ -591,8 +694,21 @@ function recordItem(state, item, lifecycle, threadId = null) {
     return;
   }
 
-  if (item.type === "fileChange" && lifecycle === "completed") {
-    state.fileChanges.push(item);
+  if (item.type === "fileChange") {
+    if (lifecycle === "completed") {
+      state.fileChanges.push(item);
+    }
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `fc_${state.streamItems.length + 1}`;
+      const files = (item.changes ?? []).map((c) => c?.path).filter(Boolean);
+      const status = lifecycle === "started" ? "running" : item.status === "failed" ? "failed" : "completed";
+      upsertStreamItem(state, id, "file_change", {
+        label: "修改文件",
+        text: files.join(", ") || `${(item.changes ?? []).length} 个文件`,
+        files,
+        status
+      });
+    }
   }
 }
 

@@ -933,26 +933,134 @@
       : `${html}${cursor}`;
   }
 
+  function cleanShellDisplay(raw) {
+    let text = String(raw ?? "").trim();
+    const shellPrefix = text.match(/^(?:\/(?:usr\/)?bin\/)?(?:z?sh|bash)\s+-(?:l?c)\s+([\s\S]+)$/);
+    if (shellPrefix) {
+      text = shellPrefix[1].trim();
+      if ((text.startsWith("'") && text.endsWith("'")) || (text.startsWith('"') && text.endsWith('"'))) {
+        text = text.slice(1, -1);
+      }
+    }
+    return text.replace(/\s+/g, " ").trim();
+  }
+
+  function convertRecentEventsToStream(events) {
+    if (!Array.isArray(events) || events.length === 0) return [];
+    const out = [];
+    for (const ev of events) {
+      if (!ev || !ev.summary) continue;
+      const st = ev.status === "running" || ev.status === "inProgress"
+        ? "running"
+        : (ev.status === "failed" ? "failed" : "completed");
+      if (ev.type === "message") {
+        out.push({ id: ev.id, kind: "message", phase: "commentary", text: ev.summary, status: "completed" });
+      } else if (ev.type === "command") {
+        const mExit = ev.summary.match(/\s+\(exit\s+(\d+|\?)\)$/);
+        const rawCmd = mExit ? ev.summary.slice(0, mExit.index) : ev.summary;
+        const exitCode = mExit && /^\d+$/.test(mExit[1]) ? Number(mExit[1]) : null;
+        out.push({ id: ev.id, kind: "command", text: cleanShellDisplay(rawCmd), status: st, exitCode });
+      } else if (ev.type === "file_change") {
+        const files = ev.summary.split(",").map((s) => s.trim()).filter((s) => s && !s.startsWith("("));
+        out.push({ id: ev.id, kind: "file_change", label: "修改文件", text: ev.summary, files, status: st });
+      } else if (ev.type === "steer") {
+        out.push({ id: ev.id, kind: "steer", label: "纠偏", text: ev.summary, status: "completed" });
+      } else if (ev.type === "error") {
+        out.push({ id: ev.id, kind: "error", label: "错误", text: ev.summary, status: "failed" });
+      } else {
+        const lbl = ev.type === "search" ? "检索" : (ev.type === "review" ? "审查" : "工具");
+        out.push({ id: ev.id, kind: "tool", label: lbl, text: ev.summary, status: st });
+      }
+    }
+    return out;
+  }
+
+  function renderTraceRow(item, isLive) {
+    const isRunning = isLive && (item.status === "running" || item.status === "streaming");
+    const isFailed = item.status === "failed" || (typeof item.exitCode === "number" && item.exitCode !== 0);
+    const stateHtml = isRunning
+      ? '<span class="stream-trace-state"><span class="stream-trace-dot"></span></span>'
+      : isFailed
+        ? `<span class="stream-trace-state fail">${typeof item.exitCode === "number" ? `exit ${item.exitCode}` : "失败"}</span>`
+        : `<span class="stream-trace-state ok">${ICONS.ok}</span>`;
+
+    if (item.kind === "command") {
+      const cmd = cleanShellDisplay(item.text);
+      return `<div class="stream-trace-row">
+        <div class="stream-trace-main">
+          <span class="stream-sigil">$</span>
+          <span class="stream-trace-cmd" title="${esc(cmd)}">${esc(cmd)}</span>
+          ${stateHtml}
+        </div>
+        ${item.output ? `<pre class="stream-cmd-out">${esc(item.output)}</pre>` : ""}
+      </div>`;
+    }
+    if (item.kind === "file_change") {
+      const files = Array.isArray(item.files) && item.files.length > 0 ? item.files : [];
+      const bodyHtml = files.length > 0
+        ? `<div class="stream-trace-files">${files.map((fp) => `<button type="button" class="md-file-pill" data-copy="${esc(fp)}" title="点击复制文件路径">${ICONS.file}<span>${esc(fp)}</span></button>`).join("")}</div>`
+        : `<span class="stream-trace-text">${esc(item.text)}</span>`;
+      return `<div class="stream-trace-row">
+        <div class="stream-trace-main">
+          <span class="stream-sigil file_change">✎</span>
+          <span class="stream-trace-tag">修改</span>
+          ${bodyHtml}
+          ${stateHtml}
+        </div>
+      </div>`;
+    }
+    const sigilMap = { subagent: "◈", tool: "⚙", steer: "↳", error: "!" };
+    const defaultLabelMap = { subagent: "子代理", tool: "工具", steer: "纠偏", error: "错误" };
+    const sigil = sigilMap[item.kind] || "•";
+    const label = item.label || defaultLabelMap[item.kind] || "输出";
+    return `<div class="stream-trace-row">
+      <div class="stream-trace-main">
+        <span class="stream-sigil ${esc(item.kind)}">${sigil}</span>
+        <span class="stream-trace-tag">${esc(label)}</span>
+        <span class="stream-trace-text">${esc(item.text)}</span>
+        ${stateHtml}
+      </div>
+    </div>`;
+  }
+
   function renderCodexStream(job, { isLive = false } = {}) {
-    const items = Array.isArray(job.streamItems)
-      ? job.streamItems.filter((it) => it && typeof it.text === "string" && it.text.trim())
+    const rawStream = Array.isArray(job.streamItems)
+      ? job.streamItems.filter((it) => it && ((typeof it.text === "string" && it.text.trim()) || (Array.isArray(it.files) && it.files.length > 0)))
       : [];
+    const items = rawStream.length > 0
+      ? rawStream
+      : (isLive ? convertRecentEventsToStream(job.recentEvents) : []);
     const hasStructuredReview = Boolean(!isLive && job.structuredReview && Array.isArray(job.structuredReview.findings));
     const isAdversarialJsonPayload = (txt) =>
       job.kind === "review" && job.mode === "adversarial" && txt.trim().startsWith("{");
+    const isTraceKind = (k) => k === "command" || k === "file_change" || k === "subagent" || k === "tool" || k === "steer" || k === "error";
 
     const blocks = [];
-    let hasActiveTextCursor = false;
+    let pendingTraceRows = [];
+    let hasLivePulse = false;
     let lastRenderedMsgText = "";
 
+    const flushTraces = () => {
+      if (pendingTraceRows.length === 0) return;
+      blocks.push(`<div class="stream-trace-group">${pendingTraceRows.join("")}</div>`);
+      pendingTraceRows = [];
+    };
+
     for (const item of items) {
-      const txt = item.text.trim();
+      if (isTraceKind(item.kind)) {
+        if (isLive && (item.status === "running" || item.status === "streaming")) hasLivePulse = true;
+        pendingTraceRows.push(renderTraceRow(item, isLive));
+        continue;
+      }
+      flushTraces();
+      const txt = String(item.text ?? "").trim();
+      if (!txt) continue;
       const itemStreaming = isLive && item.status === "streaming";
       if (item.kind === "reasoning") {
         let body = renderMarkdown(txt, { streaming: itemStreaming });
         if (itemStreaming) {
           body = appendStreamCursor(body);
-          hasActiveTextCursor = true;
+          hasLivePulse = true;
         }
         blocks.push(`<div class="stream-thought">
           <div class="stream-eyebrow">${ICONS.spark}<span>思考</span></div>
@@ -962,7 +1070,7 @@
         let body = renderMarkdown(txt, { streaming: itemStreaming });
         if (itemStreaming) {
           body = appendStreamCursor(body);
-          hasActiveTextCursor = true;
+          hasLivePulse = true;
         }
         blocks.push(`<div class="stream-plan">
           <div class="stream-eyebrow plan">${ICONS.compass}<span>执行计划</span></div>
@@ -973,20 +1081,21 @@
           continue;
         }
         if (isLive && isAdversarialJsonPayload(txt)) {
-          blocks.push(`<div class="stream-live-status"><span class="stream-live-status-dot"></span><span class="stream-live-status-text">正在汇总结构化审查结论…</span></div>`);
-          hasActiveTextCursor = true;
+          blocks.push(`<div class="stream-waiting"><span class="stream-waiting-dots"><span></span><span></span><span></span></span><span>正在汇总结构化审查结论…</span></div>`);
+          hasLivePulse = true;
           continue;
         }
         const cls = item.phase === "commentary" ? "stream-commentary" : "stream-answer";
         let body = renderMarkdown(txt, { streaming: itemStreaming });
         if (itemStreaming) {
           body = appendStreamCursor(body);
-          hasActiveTextCursor = true;
+          hasLivePulse = true;
         }
         lastRenderedMsgText = txt;
         blocks.push(`<div class="${cls}">${body}</div>`);
       }
     }
+    flushTraces();
 
     if (hasStructuredReview) {
       blocks.push(renderStructuredReview(job.structuredReview));
@@ -997,11 +1106,10 @@
       }
     }
 
-    if (isLive && !hasActiveTextCursor) {
-      const liveHint = job.lastEvent || (job.kind === "review" ? "正在分析改动并审查…" : "正在思考并执行任务…");
-      blocks.push(`<div class="stream-live-status" title="${esc(liveHint)}">
-        <span class="stream-live-status-dot"></span>
-        <span class="stream-live-status-text">${esc(liveHint)}</span>
+    if (isLive && !hasLivePulse) {
+      blocks.push(`<div class="stream-waiting">
+        <span class="stream-waiting-dots"><span></span><span></span><span></span></span>
+        <span>${blocks.length > 0 ? "Codex 正在继续输出…" : "等待 Codex 输出…"}</span>
       </div>`);
     }
 
@@ -1270,13 +1378,16 @@
     const wt = data.workingTree || {};
     const jobParts = pool.slice(0, 20).map((j) => {
       const streamSig = Array.isArray(j.streamItems)
-        ? j.streamItems.map((it) => `${it.id || ""}:${it.kind}:${it.status}:${(it.text || "").length}:${(it.text || "").slice(-24)}`).join(",")
+        ? j.streamItems.map((it) => `${it.id || ""}:${it.kind}:${it.status}:${it.exitCode ?? ""}:${(it.text || "").length}:${(it.text || "").slice(-24)}`).join(",")
+        : "";
+      const recentSig = !streamSig && Array.isArray(j.recentEvents)
+        ? j.recentEvents.map((ev) => `${ev.id || ""}:${ev.status}:${(ev.summary || "").length}`).join(",")
         : "";
       return [
         j.jobId, j.status, j.threadName || "", j.title || "", j.lastEvent || "",
         j.updatedAt || "", j.tokenUsage?.totalTokens || 0, j.worktreeExists ? 1 : 0,
         j.pendingRequest?.requestId || "", (j.finalMessage || "").length, (j.reviewText || "").length,
-        j.structuredReview?.findings?.length ?? -1, streamSig,
+        j.structuredReview?.findings?.length ?? -1, streamSig, recentSig,
         state.expandedJobs.has(j.jobId) ? 1 : 0
       ].join("|");
     });
@@ -1346,9 +1457,16 @@
       </div>`;
     }
 
+    const wasNearBottom = liveJobs.length > 0 &&
+      (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80);
+
     html += renderWorkingTreeFooter(data);
     container.innerHTML = html;
     bindJobHandlers(data, pool, trackedWithJobs, projects);
+
+    if (wasNearBottom && !focusSnapshot) {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
+    }
 
     if (focusSnapshot) {
       const restored = container.querySelector(focusSnapshot.selector);
@@ -1399,8 +1517,13 @@
       btn.onclick = () => {
         const jobId = btn.getAttribute("data-toggle-job");
         if (!jobId) return;
-        state.expandedJobs.has(jobId) ? state.expandedJobs.delete(jobId) : state.expandedJobs.add(jobId);
+        const opening = !state.expandedJobs.has(jobId);
+        opening ? state.expandedJobs.add(jobId) : state.expandedJobs.delete(jobId);
         rerenderJobs();
+        const job = byId.get(jobId);
+        if (opening && job && job.threadId && (!Array.isArray(job.streamItems) || job.streamItems.length === 0)) {
+          pollNow(true, { fast: true });
+        }
       };
     });
 
@@ -1775,6 +1898,7 @@
     if (ws) qs.push("workspace=" + encodeURIComponent(ws));
     if (state.hostWorkspace) qs.push("hostWorkspace=" + encodeURIComponent(state.hostWorkspace));
     if (convId) qs.push("conversationId=" + encodeURIComponent(convId));
+    if (state.expandedJobs.size > 0) qs.push("expand=" + encodeURIComponent([...state.expandedJobs].slice(0, 10).join(",")));
     if (fast) qs.push("fast=1");
     if (refresh) qs.push("refresh=1");
     try {

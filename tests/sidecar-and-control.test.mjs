@@ -481,9 +481,10 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     }
     assert.equal(uiCss.includes(".stepper"), false, "styles.css must not contain removed .stepper styles");
     assert.equal(uiCss.includes("pre.raw-log"), false, "styles.css must not contain removed pre.raw-log styles");
+    assert.equal(uiCss.includes(".stream-live-status"), false, "styles.css must not use rotating single-line live-status ticker");
     assert.equal(serverSrc.includes("/api/log"), false, "server.mjs must not expose removed /api/log route");
 
-    // 7. Live streaming capture: reasoning + commentary + streaming answer deltas persist live and finalize cleanly
+    // 7. Live streaming capture: reasoning + commentary + command + streaming answer persist chronologically from start to finish
     assert.deepEqual(inA.streamItems, [], "Single-message completed job should not duplicate finalMessage in streamItems");
     const streamStarted = await manager.startTask({
       cwd: repoA,
@@ -504,6 +505,7 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.ok(liveSnap, "Expected live streaming snapshot with streaming message delta before completion");
     assert.ok(liveSnap.streamItems.some((it) => it.kind === "reasoning" && it.text.includes("Checking files and tests.")));
     assert.ok(liveSnap.streamItems.some((it) => it.kind === "message" && it.phase === "commentary" && it.text.includes("Inspecting the streaming pipeline")));
+    assert.ok(liveSnap.streamItems.some((it) => it.kind === "command" && it.text === "npm test" && it.exitCode === 0));
     assert.ok(liveSnap.streamItems.some((it) => it.kind === "message" && it.status === "streaming" && it.text.includes("Streaming")));
 
     const streamDone = await manager.waitForJobs({ jobIds: [streamStarted.jobId], cwd: repoA, waitMode: "all", timeoutMs: 5_000 });
@@ -512,16 +514,59 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     const finalStatus = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", fast: true });
     const doneJob = finalStatus.conversationJobs.find((j) => j.jobId === streamStarted.jobId);
     assert.ok(doneJob && Array.isArray(doneJob.streamItems));
-    assert.equal(doneJob.streamItems.length, 3);
+    assert.equal(doneJob.streamItems.length, 4);
     assert.deepEqual(
       doneJob.streamItems.map((it) => [it.kind, it.phase, it.status]),
       [
         ["reasoning", null, "completed"],
         ["message", "commentary", "completed"],
+        ["command", null, "completed"],
         ["message", "final_answer", "completed"]
       ]
     );
-    assert.equal(doneJob.streamItems[2].text, "Streaming complete!");
+    assert.equal(doneJob.streamItems[2].text, "npm test");
+    assert.equal(doneJob.streamItems[3].text, "Streaming complete!");
+
+    // 8. Native Codex rollout JSONL hydration when expanded (for historical or un-restarted-MCP jobs with empty streamItems)
+    const nowDate = new Date();
+    const rolloutDir = path.join(
+      fakeCodexDir,
+      "sessions",
+      String(nowDate.getFullYear()),
+      String(nowDate.getMonth() + 1).padStart(2, "0"),
+      String(nowDate.getDate()).padStart(2, "0")
+    );
+    fs.mkdirSync(rolloutDir, { recursive: true });
+    const rolloutFile = path.join(rolloutDir, `rollout-2026-12-11T10-00-00-${jobA.threadId}.jsonl`);
+    fs.writeFileSync(
+      rolloutFile,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_attribution: { turn_id: jobA.turnId } } }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: jobA.turnId,
+            item: { type: "AgentMessage", id: "r_msg_1", phase: "commentary", content: [{ type: "Text", text: "Checking repo A files." }] }
+          }
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: jobA.turnId,
+            item: { type: "CommandExecution", id: "r_cmd_1", command: ["/bin/zsh", "-lc", "git status --short"], exit_code: 0, status: "completed" }
+          }
+        })
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const expandedStatus = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", expand: jobA.jobId, fast: true });
+    const hydratedJobA = expandedStatus.conversationJobs.find((j) => j.jobId === jobA.jobId);
+    assert.equal(hydratedJobA.streamItems.length, 2);
+    assert.equal(hydratedJobA.streamItems[0].text, "Checking repo A files.");
+    assert.equal(hydratedJobA.streamItems[1].kind, "command");
+    assert.equal(hydratedJobA.streamItems[1].text, "git status --short");
   } finally {
     await api.close();
     await manager.close();

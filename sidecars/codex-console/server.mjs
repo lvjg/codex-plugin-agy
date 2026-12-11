@@ -13,6 +13,7 @@ import {
   getCodexAuthStatusFromClient,
   getCodexAvailability,
   getCodexModelsAndLimitsFromClient,
+  readCodexRolloutStreamItems,
   readCodexSessionTitles,
   readLocalAuthPresence,
   readLocalModelsCache,
@@ -286,12 +287,29 @@ export function createConsoleApi(options = {}) {
     return summary;
   }
 
-  function enrichJobRecord(rawJob, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot }) {
+  function enrichJobRecord(rawJob, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot, expandedJobIds }) {
     const j = normalizePersistedJob(rawJob);
     const jobWs = j.workspaceRoot || primaryWorkspaceRoot || "";
     const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
+    const isActive = j.status === "running" || j.status === "awaiting_input";
+    let streamItems = Array.isArray(j.streamItems) ? j.streamItems : [];
+    if (
+      streamItems.length === 0 &&
+      j.threadId &&
+      (isActive || (expandedJobIds && expandedJobIds.has(j.jobId)))
+    ) {
+      streamItems = readCodexRolloutStreamItems(j.threadId, {
+        turnId: j.turnId ?? null,
+        startedAt: j.startedAt ?? null,
+        codexConfigPath,
+        isActive,
+        finalMessage: j.finalMessage ?? "",
+        reviewText: j.reviewText ?? ""
+      });
+    }
     return {
       ...j,
+      streamItems,
       workspaceRoot: jobWs || null,
       workspaceName: j.workspaceName || (jobWs ? path.basename(jobWs) || jobWs : null),
       threadName: nativeName || null,
@@ -326,6 +344,13 @@ export function createConsoleApi(options = {}) {
     const conversationId = trimmedStr(params.conversationId);
     const fast = isTruthyFlag(params.fast);
     const forceRefresh = isTruthyFlag(params.refresh);
+    const expandedJobIds = new Set(
+      trimmedStr(params.expand)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 10)
+    );
 
     const projects = getProjectsFast(hostWs, forceRefresh);
     if (requestedWs && !projects.some((p) => canonicalizePath(p.path) === canonicalizePath(requestedWs))) {
@@ -348,7 +373,7 @@ export function createConsoleApi(options = {}) {
     const primaryWsForCrossCheck = hostWs || workspaceRoot || "";
 
     const conversationJobs = rawConvJobs.map((j) =>
-      enrichJobRecord(j, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: primaryWsForCrossCheck })
+      enrichJobRecord(j, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: primaryWsForCrossCheck, expandedJobIds })
     );
     const conversationActiveCount = conversationJobs.filter(
       (j) => j.status === "running" || j.status === "awaiting_input"
@@ -397,7 +422,7 @@ export function createConsoleApi(options = {}) {
       .map((j) =>
         enrichJobRecord(
           { ...j, workspaceRoot: j.workspaceRoot || workspaceRoot },
-          { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: workspaceRoot }
+          { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: workspaceRoot, expandedJobIds }
         )
       );
 

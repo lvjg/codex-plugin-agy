@@ -290,6 +290,10 @@ function handleRequest(msg) {
         send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: commId, delta: "the streaming pipeline..." } });
         send({ method: "item/completed", params: { threadId, item: { id: commId, type: "agentMessage", phase: "commentary", text: "Inspecting the streaming pipeline..." } } });
 
+        const cmdId = `exec_${seq++}`;
+        send({ method: "item/started", params: { threadId, item: { id: cmdId, type: "commandExecution", command: "/bin/zsh -lc 'npm test'" } } });
+        send({ method: "item/completed", params: { threadId, item: { id: cmdId, type: "commandExecution", command: "/bin/zsh -lc 'npm test'", exitCode: 0, status: "completed" } } });
+
         send({ method: "item/started", params: { threadId, item: { id: ansId, type: "agentMessage", phase: "final_answer", text: "" } } });
         send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: ansId, delta: "Streaming " } });
 
