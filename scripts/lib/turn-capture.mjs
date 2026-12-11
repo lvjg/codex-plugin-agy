@@ -98,7 +98,7 @@ export function formatShellCommand(rawCommand, maxLen = 220) {
   return text.length <= maxLen ? text : `${text.slice(0, maxLen - 1)}…`;
 }
 
-function trimCommandFailureTail(output) {
+export function trimCommandFailureTail(output) {
   const s = String(output ?? "").trim();
   if (!s) return null;
   const lines = s.split(/\r?\n/).filter((l) => l.trim());

@@ -5,7 +5,7 @@ import path from "node:path";
 import process from "node:process";
 
 import { binaryAvailable } from "./process.mjs";
-import { formatShellCommand, serializeStreamItems } from "./turn-capture.mjs";
+import { formatShellCommand, serializeStreamItems, trimCommandFailureTail } from "./turn-capture.mjs";
 
 const BUILTIN_PROVIDER_LABELS = new Map([
   ["openai", "OpenAI"],
@@ -364,24 +364,21 @@ function statSqliteStamp(dbPath) {
   }
 }
 
-function lookupRolloutPathInStateSqlite(codexHome, threadId) {
-  const stateDbPath = path.join(codexHome, "state_5.sqlite");
-  if (!fs.existsSync(stateDbPath)) {
-    return null;
+function withReadOnlySqlite(dbPath, fallback, fn) {
+  if (!fs.existsSync(dbPath)) {
+    return fallback;
   }
   const DatabaseSync = getNodeSqliteDatabaseSync();
   if (!DatabaseSync) {
-    return null;
+    return fallback;
   }
   let db = null;
   try {
-    db = new DatabaseSync(stateDbPath, { readOnly: true });
+    db = new DatabaseSync(dbPath, { readOnly: true });
     db.exec("PRAGMA busy_timeout = 200");
-    const row = db.prepare("SELECT rollout_path FROM threads WHERE id = ?").get(threadId);
-    const candidate = typeof row?.rollout_path === "string" ? row.rollout_path.trim() : "";
-    return candidate && fs.existsSync(candidate) ? candidate : null;
+    return fn(db);
   } catch {
-    return null;
+    return fallback;
   } finally {
     if (db) {
       try {
@@ -393,6 +390,14 @@ function lookupRolloutPathInStateSqlite(codexHome, threadId) {
   }
 }
 
+function lookupRolloutPathInStateSqlite(codexHome, threadId) {
+  return withReadOnlySqlite(path.join(codexHome, "state_5.sqlite"), null, (db) => {
+    const row = db.prepare("SELECT rollout_path FROM threads WHERE id = ?").get(threadId);
+    const candidate = typeof row?.rollout_path === "string" ? row.rollout_path.trim() : "";
+    return candidate && fs.existsSync(candidate) ? candidate : null;
+  });
+}
+
 function statDirMtime(dirPath) {
   try {
     return fs.statSync(dirPath).mtimeMs;
@@ -401,17 +406,21 @@ function statDirMtime(dirPath) {
   }
 }
 
+function formatSessionDateDir(sessionsDir, ms) {
+  const d = new Date(ms);
+  return path.join(
+    sessionsDir,
+    String(d.getFullYear()),
+    String(d.getMonth() + 1).padStart(2, "0"),
+    String(d.getDate()).padStart(2, "0")
+  );
+}
+
 function findRolloutPathForThread(codexHome, threadId, startedAt, { allowSqlite = true } = {}) {
   const sessionsDir = path.join(codexHome, "sessions");
   const baseMs = startedAt ? Date.parse(startedAt) : Date.now();
   const anchorMs = Number.isFinite(baseMs) ? baseMs : Date.now();
-  const anchorDate = new Date(anchorMs);
-  const anchorDir = path.join(
-    sessionsDir,
-    String(anchorDate.getFullYear()),
-    String(anchorDate.getMonth() + 1).padStart(2, "0"),
-    String(anchorDate.getDate()).padStart(2, "0")
-  );
+  const anchorDir = formatSessionDateDir(sessionsDir, anchorMs);
 
   const cacheKey = `${codexHome}:${threadId}`;
   const cached = rolloutPathCache.get(cacheKey);
@@ -428,129 +437,129 @@ function findRolloutPathForThread(codexHome, threadId, startedAt, { allowSqlite 
       return null;
     }
   }
+
+  const remember = (resolvedPath) => {
+    if (rolloutPathCache.size > 300) rolloutPathCache.clear();
+    rolloutPathCache.set(cacheKey, {
+      path: resolvedPath,
+      checkedAt: Date.now(),
+      anchorDirMtime: statDirMtime(anchorDir),
+      checkedSqlite: allowSqlite
+    });
+    return resolvedPath;
+  };
+
   const suffix = `-${threadId}.jsonl`;
-  const candidateDirs = [anchorDir];
-  for (const offsetDays of [-1, 1]) {
-    const d = new Date(anchorMs + offsetDays * 86_400_000);
-    const yyyy = String(d.getFullYear());
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    candidateDirs.push(path.join(sessionsDir, yyyy, mm, dd));
-  }
+  const candidateDirs = [
+    anchorDir,
+    formatSessionDateDir(sessionsDir, anchorMs - 86_400_000),
+    formatSessionDateDir(sessionsDir, anchorMs + 86_400_000)
+  ];
   for (const dir of [...new Set(candidateDirs)]) {
     try {
       for (const name of fs.readdirSync(dir)) {
         if (name.endsWith(suffix)) {
-          const full = path.join(dir, name);
-          if (rolloutPathCache.size > 300) rolloutPathCache.clear();
-          rolloutPathCache.set(cacheKey, { path: full, checkedAt: Date.now(), anchorDirMtime: statDirMtime(anchorDir), checkedSqlite: allowSqlite });
-          return full;
+          return remember(path.join(dir, name));
         }
       }
     } catch {
       // Directory for that date does not exist.
     }
   }
-  const fromSqlite = allowSqlite ? lookupRolloutPathInStateSqlite(codexHome, threadId) : null;
-  if (rolloutPathCache.size > 300) rolloutPathCache.clear();
-  rolloutPathCache.set(cacheKey, {
-    path: fromSqlite,
-    checkedAt: Date.now(),
-    anchorDirMtime: statDirMtime(anchorDir),
-    checkedSqlite: allowSqlite
-  });
-  return fromSqlite;
+  return remember(allowSqlite ? lookupRolloutPathInStateSqlite(codexHome, threadId) : null);
 }
 
 function parseRolloutItemCompleted(item) {
   if (!item || typeof item !== "object") return null;
-  const type = String(item.type ?? "");
+  const rawType = String(item.type ?? "");
+  const type = rawType ? rawType[0].toLowerCase() + rawType.slice(1) : "";
   const id = item.id ?? null;
-  if (type === "AgentMessage" || type === "agentMessage") {
-    const text = Array.isArray(item.content)
-      ? item.content.map((c) => c?.text ?? "").join("")
-      : String(item.text ?? "");
-    if (!text.trim()) return null;
-    return { id, kind: "message", phase: item.phase ?? null, text, status: "completed" };
+
+  switch (type) {
+    case "agentMessage": {
+      const text = Array.isArray(item.content)
+        ? item.content.map((c) => c?.text ?? "").join("")
+        : String(item.text ?? "");
+      return text.trim() ? { id, kind: "message", phase: item.phase ?? null, text, status: "completed" } : null;
+    }
+    case "reasoning": {
+      const summaryArr = Array.isArray(item.summary_text)
+        ? item.summary_text
+        : Array.isArray(item.summary)
+          ? item.summary
+          : [];
+      const text = summaryArr.map((s) => String(s ?? "").trim()).filter(Boolean).join("\n\n");
+      return text ? { id, kind: "reasoning", phase: null, text, status: "completed" } : null;
+    }
+    case "plan": {
+      const text = String(item.text ?? "").trim();
+      return text ? { id, kind: "plan", phase: null, text, status: "completed" } : null;
+    }
+    case "commandExecution": {
+      const cmd = formatShellCommand(item.command);
+      if (!cmd) return null;
+      const exitCode = typeof item.exit_code === "number"
+        ? item.exit_code
+        : (typeof item.exitCode === "number" ? item.exitCode : null);
+      const failed = (exitCode !== null && exitCode !== 0) || item.status === "failed";
+      const output = failed ? trimCommandFailureTail(item.aggregated_output ?? item.aggregatedOutput) : null;
+      return { id, kind: "command", phase: null, text: cmd, status: failed ? "failed" : "completed", exitCode, output };
+    }
+    case "fileChange": {
+      const files = (item.changes ?? []).map((c) => c?.path).filter(Boolean);
+      if (files.length === 0) return null;
+      return {
+        id,
+        kind: "file_change",
+        phase: null,
+        label: "修改文件",
+        text: files.join(", "),
+        files,
+        status: item.status === "failed" ? "failed" : "completed"
+      };
+    }
+    case "subAgentActivity": {
+      const subThreadId = item.agent_thread_id || item.agentThreadId || null;
+      const rawTarget = item.agent_path || item.agentPath || item.agent_nickname || item.agentNickname || subThreadId || "";
+      if (!rawTarget) return null;
+      return {
+        id: subThreadId ? `sub:${subThreadId}` : id,
+        kind: "subagent",
+        phase: null,
+        label: "子代理",
+        text: String(rawTarget).replace(/^\/root\//, ""),
+        status: item.kind === "completed" ? "completed" : (item.kind === "failed" ? "failed" : "running")
+      };
+    }
+    case "webSearch": {
+      const q = String(item.query ?? "").trim();
+      return q ? { id, kind: "tool", phase: null, label: "检索", text: q, status: "completed" } : null;
+    }
+    case "mcpToolCall":
+    case "dynamicToolCall": {
+      const name = item.server ? `${item.server}/${item.tool}` : String(item.tool ?? "");
+      if (!name) return null;
+      return {
+        id,
+        kind: "tool",
+        phase: null,
+        label: "工具",
+        text: name,
+        status: item.status === "failed" ? "failed" : "completed"
+      };
+    }
+    default:
+      return null;
   }
-  if (type === "Reasoning" || type === "reasoning") {
-    const summaryArr = Array.isArray(item.summary_text)
-      ? item.summary_text
-      : Array.isArray(item.summary)
-        ? item.summary
-        : [];
-    const text = summaryArr.map((s) => String(s ?? "").trim()).filter(Boolean).join("\n\n");
-    if (!text) return null;
-    return { id, kind: "reasoning", phase: null, text, status: "completed" };
+}
+
+function upsertParsedItem(arr, parsed) {
+  const existingIdx = parsed.id ? arr.findIndex((x) => x.id && x.id === parsed.id) : -1;
+  if (existingIdx !== -1) {
+    arr[existingIdx] = parsed;
+  } else {
+    arr.push(parsed);
   }
-  if (type === "Plan" || type === "plan") {
-    const text = String(item.text ?? "").trim();
-    if (!text) return null;
-    return { id, kind: "plan", phase: null, text, status: "completed" };
-  }
-  if (type === "CommandExecution" || type === "commandExecution") {
-    const cmd = formatShellCommand(item.command);
-    if (!cmd) return null;
-    const exitCode = typeof item.exit_code === "number"
-      ? item.exit_code
-      : (typeof item.exitCode === "number" ? item.exitCode : null);
-    const failed = (exitCode !== null && exitCode !== 0) || item.status === "failed";
-    const rawOut = String(item.aggregated_output ?? item.aggregatedOutput ?? "").trim();
-    const tail = failed && rawOut ? rawOut.split(/\r?\n/).filter((l) => l.trim()).slice(-6).join("\n").slice(-600) : null;
-    return {
-      id,
-      kind: "command",
-      phase: null,
-      text: cmd,
-      status: failed ? "failed" : "completed",
-      exitCode,
-      output: tail
-    };
-  }
-  if (type === "FileChange" || type === "fileChange") {
-    const files = (item.changes ?? []).map((c) => c?.path).filter(Boolean);
-    if (files.length === 0) return null;
-    return {
-      id,
-      kind: "file_change",
-      phase: null,
-      label: "修改文件",
-      text: files.join(", "),
-      files,
-      status: item.status === "failed" ? "failed" : "completed"
-    };
-  }
-  if (type === "SubAgentActivity" || type === "subAgentActivity") {
-    const subThreadId = item.agent_thread_id || item.agentThreadId || null;
-    const rawTarget = item.agent_path || item.agentPath || item.agent_nickname || item.agentNickname || subThreadId || "";
-    if (!rawTarget) return null;
-    return {
-      id: subThreadId ? `sub:${subThreadId}` : id,
-      kind: "subagent",
-      phase: null,
-      label: "子代理",
-      text: String(rawTarget).replace(/^\/root\//, ""),
-      status: item.kind === "completed" ? "completed" : (item.kind === "failed" ? "failed" : "running")
-    };
-  }
-  if (type === "WebSearch" || type === "webSearch") {
-    const q = String(item.query ?? "").trim();
-    if (!q) return null;
-    return { id, kind: "tool", phase: null, label: "检索", text: q, status: "completed" };
-  }
-  if (type === "McpToolCall" || type === "mcpToolCall" || type === "DynamicToolCall" || type === "dynamicToolCall") {
-    const name = item.server ? `${item.server}/${item.tool}` : String(item.tool ?? "");
-    if (!name) return null;
-    return {
-      id,
-      kind: "tool",
-      phase: null,
-      label: "工具",
-      text: name,
-      status: item.status === "failed" ? "failed" : "completed"
-    };
-  }
-  return null;
 }
 
 function ingestRolloutRecord(state, obj) {
@@ -565,13 +574,7 @@ function ingestRolloutRecord(state, obj) {
   const parsed = parseRolloutItemCompleted(obj.payload.item);
   if (!parsed) return;
   if (!state.byTurn.has(itemTurnId)) state.byTurn.set(itemTurnId, []);
-  const arr = state.byTurn.get(itemTurnId);
-  const existingIdx = parsed.id ? arr.findIndex((x) => x.id && x.id === parsed.id) : -1;
-  if (existingIdx !== -1) {
-    arr[existingIdx] = parsed;
-  } else {
-    arr.push(parsed);
-  }
+  upsertParsedItem(state.byTurn.get(itemTurnId), parsed);
 }
 
 function ingestRolloutLines(state, chunkText) {
@@ -656,34 +659,19 @@ function readCodexSqliteHistoryItems(codexHome, threadId, turnId = null) {
   if (cached && cached.stamp === stamp) {
     return cached.items;
   }
-  const DatabaseSync = getNodeSqliteDatabaseSync();
-  if (!DatabaseSync) {
-    return [];
-  }
 
-  let db = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 200");
-    let rows = [];
-    if (turnId) {
-      rows = db
-        .prepare("SELECT item_json FROM thread_items WHERE thread_id = ? AND turn_id = ? ORDER BY rollout_ordinal ASC")
-        .all(threadId, turnId);
-    }
+  return withReadOnlySqlite(dbPath, [], (db) => {
+    const queryByTurn = db.prepare(
+      "SELECT item_json FROM thread_items WHERE thread_id = ? AND turn_id = ? ORDER BY rollout_ordinal ASC"
+    );
+    let rows = turnId ? queryByTurn.all(threadId, turnId) : [];
     if (rows.length === 0) {
       const latestTurn = db
         .prepare("SELECT turn_id FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1")
         .get(threadId);
-      if (latestTurn?.turn_id) {
-        rows = db
-          .prepare("SELECT item_json FROM thread_items WHERE thread_id = ? AND turn_id = ? ORDER BY rollout_ordinal ASC")
-          .all(threadId, latestTurn.turn_id);
-      } else {
-        rows = db
-          .prepare("SELECT item_json FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal ASC")
-          .all(threadId);
-      }
+      rows = latestTurn?.turn_id
+        ? queryByTurn.all(threadId, latestTurn.turn_id)
+        : db.prepare("SELECT item_json FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal ASC").all(threadId);
     }
     const parsedItems = [];
     for (const row of rows) {
@@ -695,28 +683,12 @@ function readCodexSqliteHistoryItems(codexHome, threadId, turnId = null) {
         continue;
       }
       const parsed = parseRolloutItemCompleted(item);
-      if (!parsed) continue;
-      const existingIdx = parsed.id ? parsedItems.findIndex((x) => x.id && x.id === parsed.id) : -1;
-      if (existingIdx !== -1) {
-        parsedItems[existingIdx] = parsed;
-      } else {
-        parsedItems.push(parsed);
-      }
+      if (parsed) upsertParsedItem(parsedItems, parsed);
     }
     if (sqliteHistoryCache.size > 60) sqliteHistoryCache.clear();
     sqliteHistoryCache.set(cacheKey, { stamp, items: parsedItems });
     return parsedItems;
-  } catch {
-    return [];
-  } finally {
-    if (db) {
-      try {
-        db.close();
-      } catch {
-        // Ignore close errors.
-      }
-    }
-  }
+  });
 }
 
 export function hasNativeCodexHistory(threadId, { startedAt = null, codexConfigPath = undefined } = {}) {

@@ -980,9 +980,12 @@
     return out;
   }
 
+  const isTraceItemRunning = (it, isLive) => isLive && (it.status === "running" || it.status === "streaming");
+  const isTraceItemFailed = (it) => it.status === "failed" || (typeof it.exitCode === "number" && it.exitCode !== 0);
+
   function renderTraceRow(item, isLive) {
-    const isRunning = isLive && (item.status === "running" || item.status === "streaming");
-    const isFailed = item.status === "failed" || (typeof item.exitCode === "number" && item.exitCode !== 0);
+    const isRunning = isTraceItemRunning(item, isLive);
+    const isFailed = isTraceItemFailed(item);
     const stateHtml = isRunning
       ? '<span class="stream-trace-state"><span class="stream-trace-dot"></span></span>'
       : isFailed
@@ -1014,10 +1017,8 @@
         </div>
       </div>`;
     }
-    const sigilMap = { subagent: "◈", tool: "⚙", steer: "↳", error: "!" };
-    const defaultLabelMap = { subagent: "子代理", tool: "工具", steer: "纠偏", error: "错误" };
-    const sigil = sigilMap[item.kind] || "•";
-    const label = item.label || defaultLabelMap[item.kind] || "输出";
+    const sigil = item.kind === "subagent" ? "◈" : "⚙";
+    const label = item.label || (item.kind === "subagent" ? "子代理" : "工具");
     return `<div class="stream-trace-row">
       <div class="stream-trace-main">
         <span class="stream-sigil ${esc(item.kind)}">${sigil}</span>
@@ -1038,10 +1039,8 @@
     let runningItem = null;
 
     for (const it of traceItems) {
-      const running = isLive && (it.status === "running" || it.status === "streaming");
-      const failed = it.status === "failed" || (typeof it.exitCode === "number" && it.exitCode !== 0);
-      if (running) runningItem = it;
-      if (failed) failedCount += 1;
+      if (isTraceItemRunning(it, isLive)) runningItem = it;
+      if (isTraceItemFailed(it)) failedCount += 1;
       if (it.kind === "command") cmds += 1;
       else if (it.kind === "file_change") {
         fileChangeOps += 1;
@@ -1119,9 +1118,16 @@
       pendingTraceItems = [];
     };
 
+    const renderStreamMarkdown = (txt, streaming) => {
+      const body = renderMarkdown(txt, { streaming });
+      if (!streaming) return body;
+      hasLivePulse = true;
+      return appendStreamCursor(body);
+    };
+
     for (const item of items) {
       if (isToolTraceKind(item.kind)) {
-        if (isLive && (item.status === "running" || item.status === "streaming")) hasLivePulse = true;
+        if (isTraceItemRunning(item, isLive)) hasLivePulse = true;
         pendingTraceItems.push(item);
         continue;
       }
@@ -1142,24 +1148,14 @@
       if (!txt) continue;
       const itemStreaming = isLive && item.status === "streaming";
       if (item.kind === "reasoning") {
-        let body = renderMarkdown(txt, { streaming: itemStreaming });
-        if (itemStreaming) {
-          body = appendStreamCursor(body);
-          hasLivePulse = true;
-        }
         blocks.push(`<div class="stream-thought">
           <div class="stream-eyebrow">${ICONS.spark}<span>思考</span></div>
-          ${body}
+          ${renderStreamMarkdown(txt, itemStreaming)}
         </div>`);
       } else if (item.kind === "plan") {
-        let body = renderMarkdown(txt, { streaming: itemStreaming });
-        if (itemStreaming) {
-          body = appendStreamCursor(body);
-          hasLivePulse = true;
-        }
         blocks.push(`<div class="stream-plan">
           <div class="stream-eyebrow plan">${ICONS.compass}<span>执行计划</span></div>
-          ${body}
+          ${renderStreamMarkdown(txt, itemStreaming)}
         </div>`);
       } else {
         if (hasStructuredReview && (item.phase === "final_answer" || isAdversarialJsonPayload(txt))) {
@@ -1171,13 +1167,8 @@
           continue;
         }
         const cls = item.phase === "commentary" ? "stream-commentary" : "stream-answer";
-        let body = renderMarkdown(txt, { streaming: itemStreaming });
-        if (itemStreaming) {
-          body = appendStreamCursor(body);
-          hasLivePulse = true;
-        }
         lastRenderedMsgText = txt;
-        blocks.push(`<div class="${cls}">${body}</div>`);
+        blocks.push(`<div class="${cls}">${renderStreamMarkdown(txt, itemStreaming)}</div>`);
       }
     }
     flushTraces();

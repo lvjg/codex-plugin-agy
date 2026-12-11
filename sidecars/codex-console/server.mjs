@@ -287,6 +287,8 @@ export function createConsoleApi(options = {}) {
     return summary;
   }
 
+  const isActiveStatus = (status) => status === "running" || status === "awaiting_input";
+
   function compactStructuredReview(rev) {
     if (!rev || typeof rev !== "object") return rev ?? null;
     return {
@@ -318,7 +320,7 @@ export function createConsoleApi(options = {}) {
     const j = normalizePersistedJob(rawJob);
     const jobWs = j.workspaceRoot || primaryWorkspaceRoot || "";
     const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
-    const isActive = j.status === "running" || j.status === "awaiting_input";
+    const isActive = isActiveStatus(j.status);
     const isExpanded = Boolean(expandedJobIds && expandedJobIds.has(j.jobId));
     const includeDetail = !slimCollapsed || isActive || isExpanded;
     const isRetryable = j.status === "failed" || j.status === "cancelled" || j.status === "stale";
@@ -326,29 +328,22 @@ export function createConsoleApi(options = {}) {
     let streamItems = [];
     if (includeDetail) {
       const persistedStream = Array.isArray(j.streamItems) ? j.streamItems : [];
-      if (!isActive && isExpanded && j.threadId && !j.ephemeral) {
-        // Prefer Codex's own native history (rollout JSONL -> thread_history_1.sqlite) as the source of truth.
-        const nativeItems = readCodexRolloutStreamItems(j.threadId, {
+      const readNative = () =>
+        readCodexRolloutStreamItems(j.threadId, {
           turnId: j.turnId ?? null,
           startedAt: j.startedAt ?? null,
           codexConfigPath,
-          isActive: false,
+          isActive,
           finalMessage: j.finalMessage ?? "",
           reviewText: j.reviewText ?? ""
         });
+      if (!isActive && isExpanded && j.threadId && !j.ephemeral) {
+        // Prefer Codex's own native history (rollout JSONL -> thread_history_1.sqlite) as the source of truth.
+        const nativeItems = readNative();
         streamItems = nativeItems.length > 0 ? nativeItems : persistedStream;
       } else {
-        streamItems = persistedStream;
-        if (streamItems.length === 0 && j.threadId && (isActive || isExpanded)) {
-          streamItems = readCodexRolloutStreamItems(j.threadId, {
-            turnId: j.turnId ?? null,
-            startedAt: j.startedAt ?? null,
-            codexConfigPath,
-            isActive,
-            finalMessage: j.finalMessage ?? "",
-            reviewText: j.reviewText ?? ""
-          });
-        }
+        streamItems =
+          persistedStream.length > 0 || !j.threadId || (!isActive && !isExpanded) ? persistedStream : readNative();
       }
     }
 
@@ -564,9 +559,7 @@ export function createConsoleApi(options = {}) {
               slimCollapsed
             })
           );
-    const conversationActiveCount = rawConvJobs.filter(
-      (j) => j.status === "running" || j.status === "awaiting_input"
-    ).length;
+    const conversationActiveCount = rawConvJobs.filter((j) => isActiveStatus(j.status)).length;
 
     // Zero-process status path: never spawn codex app-server inside getStatus().
     const uiRevision = getUiRevision();
@@ -586,7 +579,7 @@ export function createConsoleApi(options = {}) {
       config = wsState.config;
       workingTree = getWorkingTreeForStatus(workspaceRoot, { fast, forceRefresh });
       const normalizedWsJobs = wsState.jobs.map((j) => normalizePersistedJob(j));
-      const activeWsJobs = normalizedWsJobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
+      const activeWsJobs = normalizedWsJobs.filter((j) => isActiveStatus(j.status));
       sameWorkspaceActiveCount = activeWsJobs.length;
       otherConversationWriteConflict = Boolean(
         conversationId &&
