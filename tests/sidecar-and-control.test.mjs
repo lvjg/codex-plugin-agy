@@ -173,7 +173,7 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     assert.equal(cleaned.worktreeCleaned, true);
     assert.equal(fs.existsSync(wtTask.worktreePath), false);
 
-    // 3. Options, Quota, Log, and Config endpoints
+    // 3. Options, Quota, and Config endpoints
     const opts = await api.getOptions({ workspace: repo, refresh: true });
     assert.equal(opts.ok, true);
     assert.equal(opts.models.length, 2);
@@ -181,10 +181,7 @@ test("Phase 2: Sidecar APIs cover dead-PID stale protection, worktree diff & cle
     const quota = await api.getQuota({ refresh: true });
     assert.equal(quota.ok, true);
     assert.equal(quota.quota.primary.remainingPercent, 88);
-
-    const logRes = api.getLog({ workspace: repo, jobId: wtTask.jobId, lines: 50 });
-    assert.equal(logRes.ok, true);
-    assert.ok(logRes.lines.length > 0);
+    assert.equal("getLog" in api, false, "getLog must be removed from console API");
 
     const cfgRes = api.updateConfig({ workspace: repo, stopReviewGate: true });
     assert.equal(cfgRes.ok, true);
@@ -462,7 +459,7 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.equal(afterResetEcho.turnEffort, null);
     assert.equal(afterResetEcho.turnServiceTier, null);
 
-    // 6. Sidecar HTML/JS invariants: /preload.js before /app.js, uiRevision exposed, valid JS syntax
+    // 6. Sidecar HTML/JS invariants: /preload.js before /app.js, uiRevision, full-stream UI without stepper/raw-log
     const revStatus = await api.getStatus({ fast: "1" });
     assert.equal(typeof revStatus.uiRevision, "string");
     assert.ok(revStatus.uiRevision.length > 0, "getStatus must expose non-empty uiRevision");
@@ -474,8 +471,57 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.ok(appMatch && appMatch.index > preloadIdx, "public/index.html must load /preload.js before /app.js");
 
     const uiAppJs = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "app.js"), "utf8");
+    const uiCss = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "styles.css"), "utf8");
+    const serverSrc = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "server.mjs"), "utf8");
     assert.ok(uiAppJs.includes("__ANTIGRAVITY_SIDECAR_CONFIG__"), "app.js must read host injected config fallback");
     assert.ok(uiAppJs.includes('value="" disabled selected'), "app.js must guard project select with placeholder when unmatched");
+    assert.ok(uiAppJs.includes("renderCodexStream"), "app.js must render full Codex stream output");
+    for (const removedToken of ["renderStepper", "loadLog", "执行步骤", "原始日志", "展开全文", "expandedTimelines", "expandedLogs", "expandedFullText"]) {
+      assert.equal(uiAppJs.includes(removedToken), false, `app.js must not contain removed feature token: ${removedToken}`);
+    }
+    assert.equal(uiCss.includes(".stepper"), false, "styles.css must not contain removed .stepper styles");
+    assert.equal(uiCss.includes("pre.raw-log"), false, "styles.css must not contain removed pre.raw-log styles");
+    assert.equal(serverSrc.includes("/api/log"), false, "server.mjs must not expose removed /api/log route");
+
+    // 7. Live streaming capture: reasoning + commentary + streaming answer deltas persist live and finalize cleanly
+    assert.deepEqual(inA.streamItems, [], "Single-message completed job should not duplicate finalMessage in streamItems");
+    const streamStarted = await manager.startTask({
+      cwd: repoA,
+      prompt: "[STREAM_DEMO] stream full output",
+      conversationId: "conv-shared"
+    });
+    let liveSnap = null;
+    const streamDeadline = Date.now() + 2_000;
+    while (Date.now() < streamDeadline) {
+      const st = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", fast: true });
+      const found = st.conversationJobs.find((j) => j.jobId === streamStarted.jobId);
+      if (found && Array.isArray(found.streamItems) && found.streamItems.some((it) => it.kind === "message" && it.status === "streaming")) {
+        liveSnap = found;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.ok(liveSnap, "Expected live streaming snapshot with streaming message delta before completion");
+    assert.ok(liveSnap.streamItems.some((it) => it.kind === "reasoning" && it.text.includes("Checking files and tests.")));
+    assert.ok(liveSnap.streamItems.some((it) => it.kind === "message" && it.phase === "commentary" && it.text.includes("Inspecting the streaming pipeline")));
+    assert.ok(liveSnap.streamItems.some((it) => it.kind === "message" && it.status === "streaming" && it.text.includes("Streaming")));
+
+    const streamDone = await manager.waitForJobs({ jobIds: [streamStarted.jobId], cwd: repoA, waitMode: "all", timeoutMs: 5_000 });
+    assert.equal(streamDone.completed[0].status, "completed");
+    assert.equal(streamDone.completed[0].finalMessage, "Streaming complete!");
+    const finalStatus = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", fast: true });
+    const doneJob = finalStatus.conversationJobs.find((j) => j.jobId === streamStarted.jobId);
+    assert.ok(doneJob && Array.isArray(doneJob.streamItems));
+    assert.equal(doneJob.streamItems.length, 3);
+    assert.deepEqual(
+      doneJob.streamItems.map((it) => [it.kind, it.phase, it.status]),
+      [
+        ["reasoning", null, "completed"],
+        ["message", "commentary", "completed"],
+        ["message", "final_answer", "completed"]
+      ]
+    );
+    assert.equal(doneJob.streamItems[2].text, "Streaming complete!");
   } finally {
     await api.close();
     await manager.close();

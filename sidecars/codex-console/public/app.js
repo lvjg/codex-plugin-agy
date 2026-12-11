@@ -27,10 +27,8 @@
     diffWorkspace: "",
     diffLoadedForWs: "",
     expandedJobs: new Set(),
-    expandedFullText: new Set(),
-    expandedTimelines: new Set(),
-    expandedLogs: new Set(),
     expandedDiffFiles: new Set(),
+    jobsRenderSig: "",
     steerDrafts: new Map(),
     answerDrafts: new Map(),
     inlineComposer: null, // { jobId, threadId, workspaceRoot, mode: "resume"|"fork"|"retry", draft }
@@ -44,7 +42,6 @@
 
   // ── Unified Custom SVG Icon Registry ──
   const ICONS = {
-    chev: '<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>',
     rowChev: '<svg class="h-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>',
     ok: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>',
     err: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l6 6M11 5l-6 6"/></svg>',
@@ -64,14 +61,9 @@
     fork: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"/><path d="M12 12v3"/></svg>',
     retry: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
     file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
-    terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
-    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
     compass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
     spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>',
     diff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></svg>',
-    expand: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
-    collapse: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>',
     pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
     clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>'
   };
@@ -283,7 +275,9 @@
   function formatTokens(usage, compact = false) {
     if (!usage || !usage.totalTokens) return "";
     const n = usage.totalTokens;
-    const val = n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
+    const val = n >= 1_000_000
+      ? (n / 1_000_000).toFixed(1) + "M"
+      : (n >= 1_000 ? (n / 1_000).toFixed(1) + "k" : String(n));
     return compact ? val : val + " tok";
   }
 
@@ -436,9 +430,13 @@
     return out.join("");
   }
 
-  function renderMarkdown(rawText) {
-    const src = String(rawText ?? "").trim();
+  function renderMarkdown(rawText, { streaming = false } = {}) {
+    let src = String(rawText ?? "").trim();
     if (!src) return "";
+    if (streaming) {
+      const fenceCount = (src.match(/^```/gm) || []).length;
+      if (fenceCount % 2 === 1) src += "\n```";
+    }
     const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
     let lastIdx = 0;
     let match;
@@ -855,6 +853,7 @@
       renderContextStrip(optimistic);
       renderJobs(optimistic, { forceRender: true });
     } else if (nextPath) {
+      state.jobsRenderSig = "";
       const name = pathBasename(nextPath);
       $("jobsList").innerHTML = `<div class="empty-state" style="padding:18px 14px;">
         <div class="empty-title">正在切换至 ${esc(name)}…</div>
@@ -864,19 +863,7 @@
     pollNow(true, { fast: true });
   }
 
-  // ── Stepper & Job Cards ──
-  const STEP_META = {
-    command: { label: "命令", icon: ICONS.terminal, cls: "command" },
-    file_change: { label: "修改", icon: ICONS.edit, cls: "file_change" },
-    search: { label: "检索", icon: ICONS.search, cls: "search" },
-    mcp_tool: { label: "工具", icon: ICONS.wrench, cls: "mcp_tool" },
-    tool: { label: "工具", icon: ICONS.wrench, cls: "tool" },
-    review: { label: "审查", icon: ICONS.shield, cls: "review" },
-    steer: { label: "纠偏", icon: ICONS.compass, cls: "steer" },
-    message: { label: "回复", icon: ICONS.spark, cls: "message" },
-    error: { label: "错误", icon: ICONS.alert, cls: "error" }
-  };
-
+  // ── Full Codex Stream & Job Cards ──
   function getKindBadge(job) {
     if (job.kind === "review") {
       return job.mode === "adversarial"
@@ -918,32 +905,108 @@
       || job.jobId;
   }
 
-  function renderStepper(events, jobId, fallbackLiveText) {
-    if (events.length > 0) {
-      return `<div class="stepper" data-timeline="${esc(jobId)}">${events
-        .map((ev) => {
-          const meta = STEP_META[ev.type] || { label: "步骤", icon: ICONS.spark, cls: "" };
-          const isRunning = ev.status === "running" || ev.status === "inProgress";
-          return `<div class="step-item">
-            <span class="step-ico ${esc(meta.cls)} ${isRunning ? "running" : ""}">${meta.icon}</span>
-            <div class="step-content">
-              <span class="step-kind">${esc(meta.label)}</span>
-              <span class="step-text">${esc(ev.summary)}</span>
+  function renderStructuredReview(rev) {
+    if (!rev || !Array.isArray(rev.findings)) return "";
+    let html = `<div class="verdict-box"><strong>${esc(rev.verdict || "审查结论")}</strong>${rev.summary ? ` — ${esc(rev.summary)}` : ""}</div>`;
+    if (rev.findings.length > 0) {
+      html += `<div class="findings-list">${rev.findings
+        .map((f) => {
+          const loc = f.file ? f.file + (f.line_start ? ":" + f.line_start : "") : "";
+          return `<div class="finding">
+            <div class="finding-title-row">
+              <span class="sev ${esc(f.severity || "low")}">${esc(f.severity || "info")}</span>
+              <strong>${esc(f.title || "")}</strong>
+              ${loc ? `<button type="button" class="file-pill" data-copy="${esc(loc)}" title="点击复制位置">${esc(loc)}</button>` : ""}
             </div>
+            ${f.recommendation ? `<div class="finding-body">${renderInlineMarkdown(f.recommendation)}</div>` : ""}
           </div>`;
         })
         .join("")}</div>`;
     }
-    if (fallbackLiveText) {
-      return `<div class="stepper"><div class="step-item">
-        <span class="step-ico command running">${ICONS.pulse}</span>
-        <div class="step-content">
-          <span class="step-kind">进行</span>
-          <span class="step-text">${esc(fallbackLiveText)}</span>
-        </div>
-      </div></div>`;
+    return html;
+  }
+
+  function appendStreamCursor(html) {
+    const cursor = '<span class="stream-cursor" aria-hidden="true"></span>';
+    return /<\/(p|li|blockquote|div)>$/.test(html)
+      ? html.replace(/(<\/(?:p|li|blockquote|div)>)$/, `${cursor}$1`)
+      : `${html}${cursor}`;
+  }
+
+  function renderCodexStream(job, { isLive = false } = {}) {
+    const items = Array.isArray(job.streamItems)
+      ? job.streamItems.filter((it) => it && typeof it.text === "string" && it.text.trim())
+      : [];
+    const hasStructuredReview = Boolean(!isLive && job.structuredReview && Array.isArray(job.structuredReview.findings));
+    const isAdversarialJsonPayload = (txt) =>
+      job.kind === "review" && job.mode === "adversarial" && txt.trim().startsWith("{");
+
+    const blocks = [];
+    let hasActiveTextCursor = false;
+    let lastRenderedMsgText = "";
+
+    for (const item of items) {
+      const txt = item.text.trim();
+      const itemStreaming = isLive && item.status === "streaming";
+      if (item.kind === "reasoning") {
+        let body = renderMarkdown(txt, { streaming: itemStreaming });
+        if (itemStreaming) {
+          body = appendStreamCursor(body);
+          hasActiveTextCursor = true;
+        }
+        blocks.push(`<div class="stream-thought">
+          <div class="stream-eyebrow">${ICONS.spark}<span>思考</span></div>
+          ${body}
+        </div>`);
+      } else if (item.kind === "plan") {
+        let body = renderMarkdown(txt, { streaming: itemStreaming });
+        if (itemStreaming) {
+          body = appendStreamCursor(body);
+          hasActiveTextCursor = true;
+        }
+        blocks.push(`<div class="stream-plan">
+          <div class="stream-eyebrow plan">${ICONS.compass}<span>执行计划</span></div>
+          ${body}
+        </div>`);
+      } else {
+        if (hasStructuredReview && (item.phase === "final_answer" || isAdversarialJsonPayload(txt))) {
+          continue;
+        }
+        if (isLive && isAdversarialJsonPayload(txt)) {
+          blocks.push(`<div class="stream-live-status"><span class="stream-live-status-dot"></span><span class="stream-live-status-text">正在汇总结构化审查结论…</span></div>`);
+          hasActiveTextCursor = true;
+          continue;
+        }
+        const cls = item.phase === "commentary" ? "stream-commentary" : "stream-answer";
+        let body = renderMarkdown(txt, { streaming: itemStreaming });
+        if (itemStreaming) {
+          body = appendStreamCursor(body);
+          hasActiveTextCursor = true;
+        }
+        lastRenderedMsgText = txt;
+        blocks.push(`<div class="${cls}">${body}</div>`);
+      }
     }
-    return "";
+
+    if (hasStructuredReview) {
+      blocks.push(renderStructuredReview(job.structuredReview));
+    } else if (!isLive) {
+      const primaryTxt = String(job.reviewText || job.finalMessage || "").trim();
+      if (primaryTxt && primaryTxt !== lastRenderedMsgText) {
+        blocks.push(`<div class="stream-answer">${renderMarkdown(primaryTxt)}</div>`);
+      }
+    }
+
+    if (isLive && !hasActiveTextCursor) {
+      const liveHint = job.lastEvent || (job.kind === "review" ? "正在分析改动并审查…" : "正在思考并执行任务…");
+      blocks.push(`<div class="stream-live-status" title="${esc(liveHint)}">
+        <span class="stream-live-status-dot"></span>
+        <span class="stream-live-status-text">${esc(liveHint)}</span>
+      </div>`);
+    }
+
+    if (blocks.length === 0) return "";
+    return `<div class="stream-flow">${blocks.join("")}</div>`;
   }
 
   function renderRepoPill(job, repoNameCounts) {
@@ -964,10 +1027,9 @@
     const isWaiting = job.status === "awaiting_input";
     const tok = formatTokens(job.tokenUsage);
     const startAttr = job.startedAt ? ` data-live-start="${esc(job.startedAt)}"` : "";
-    const events = Array.isArray(job.recentEvents) ? job.recentEvents.slice(-8) : [];
     const repoPillHtml = renderRepoPill(job, repoNameCounts);
 
-    let bodyHtml = renderStepper(events, job.jobId, job.lastEvent || "正在执行任务…");
+    let bodyHtml = renderCodexStream(job, { isLive: true });
 
     if (isWaiting && job.pendingRequest) {
       const req = job.pendingRequest;
@@ -990,14 +1052,11 @@
       </div>`;
     }
 
-    const logOpen = state.expandedLogs.has(job.jobId);
-    bodyHtml += `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;">
-      <details class="fold" style="flex:1;min-width:0;" data-log-details="${esc(job.jobId)}" ${logOpen ? "open" : ""}>
-        <summary>${ICONS.chev}<span>原始日志</span></summary>
-        <pre class="raw-log" id="log-${esc(job.jobId)}">展开加载日志…</pre>
-      </details>
-      ${job.worktreeExists ? `<button class="btn xs violet" style="align-self:flex-start;flex-shrink:0;" data-wt-diff="${esc(job.jobId)}" type="button">${ICONS.diff}<span>查看 Diff</span></button>` : ""}
-    </div>`;
+    if (job.worktreeExists) {
+      bodyHtml += `<div class="action-grid">
+        <button class="btn xs violet" data-wt-diff="${esc(job.jobId)}" type="button">${ICONS.diff}<span>查看隔离 Diff</span></button>
+      </div>`;
+    }
 
     const dockHtml = job.status === "running"
       ? `<div class="live-dock">
@@ -1096,38 +1155,7 @@
 
       if (job.error) inner += `<div class="error-box">${ICONS.alert}<span>${esc(job.error)}</span></div>`;
 
-      if (job.status === "completed" && job.structuredReview && Array.isArray(job.structuredReview.findings)) {
-        const rev = job.structuredReview;
-        inner += `<div class="verdict-box"><strong>${esc(rev.verdict || "审查结论")}</strong> — ${esc(rev.summary || "")}</div>`;
-        if (rev.findings.length > 0) {
-          inner += `<div class="findings-list">${rev.findings
-            .map((f) => {
-              const loc = f.file ? f.file + (f.line_start ? ":" + f.line_start : "") : "";
-              return `<div class="finding">
-                <div class="finding-title-row">
-                  <span class="sev ${esc(f.severity || "low")}">${esc(f.severity || "info")}</span>
-                  <strong>${esc(f.title || "")}</strong>
-                  ${loc ? `<button type="button" class="file-pill" data-copy="${esc(loc)}" title="点击复制位置">${esc(loc)}</button>` : ""}
-                </div>
-                ${f.recommendation ? `<div class="finding-body">${renderInlineMarkdown(f.recommendation)}</div>` : ""}
-              </div>`;
-            })
-            .join("")}</div>`;
-        }
-      } else if (job.status === "completed" && (job.reviewText || job.finalMessage)) {
-        const rawTxt = String(job.reviewText || job.finalMessage || "").trim();
-        const isLong = rawTxt.length > 620 || rawTxt.split(/\r?\n/).length > 12;
-        const isFull = state.expandedFullText.has(job.jobId);
-        inner += `<div class="md-card">
-          <div class="md-wrap ${isLong && !isFull ? "collapsed" : ""}">${renderMarkdown(rawTxt)}</div>
-          ${isLong ? `<div class="md-toggle-bar">
-            <button type="button" class="md-toggle-btn" data-toggle-full="${esc(job.jobId)}">
-              ${isFull ? ICONS.collapse : ICONS.expand}
-              <span>${isFull ? "收起全文" : `展开全文 (${rawTxt.length} 字)`}</span>
-            </button>
-          </div>` : ""}
-        </div>`;
-      }
+      inner += renderCodexStream(job, { isLive: false });
 
       if (job.worktreeExists) {
         const confirming = state.confirmCleanupJobId === job.jobId;
@@ -1152,7 +1180,9 @@
       if (job.status === "failed" || job.status === "cancelled" || job.status === "stale") {
         footerBtns.push(`<button class="btn xs ${activeInline?.mode === "retry" ? "soft" : ""}" data-retry-job="${esc(job.jobId)}" type="button">${ICONS.retry}<span>重试</span></button>`);
       }
-      if (footerBtns.length > 0) inner += `<div class="action-grid">${footerBtns.join("")}</div>`;
+      if (footerBtns.length > 0) {
+        inner += `<div class="card-actions-bar"><div class="action-grid">${footerBtns.join("")}</div></div>`;
+      }
 
       if (activeInline) {
         const ph = activeInline.mode === "fork"
@@ -1165,18 +1195,6 @@
           <button class="btn xs ghost" data-inline-cancel="${esc(job.jobId)}" type="button">取消</button>
         </div>`;
       }
-
-      const events = Array.isArray(job.recentEvents) ? job.recentEvents.slice(-14) : [];
-      inner += `<div class="detail-folds">
-        ${events.length > 0 ? `<details class="fold" data-timeline-details="${esc(job.jobId)}" ${state.expandedTimelines.has(job.jobId) ? "open" : ""}>
-          <summary>${ICONS.chev}<span>执行步骤 (${events.length})</span></summary>
-          ${renderStepper(events, job.jobId, "")}
-        </details>` : ""}
-        <details class="fold" data-log-details="${esc(job.jobId)}" ${state.expandedLogs.has(job.jobId) ? "open" : ""}>
-          <summary>${ICONS.chev}<span>原始日志</span></summary>
-          <pre class="raw-log" id="log-${esc(job.jobId)}">展开加载日志…</pre>
-        </details>
-      </div>`;
 
       detailHtml = `<div class="h-row-body">${inner}</div>`;
     }
@@ -1239,10 +1257,43 @@
     return null;
   }
 
+  function hasSelectionInside(container) {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.toString()) return false;
+    return Boolean(
+      (sel.anchorNode && container.contains(sel.anchorNode)) ||
+      (sel.focusNode && container.contains(sel.focusNode))
+    );
+  }
+
+  function buildJobsRenderSig(pool, data, isSessionMode, trackedCount) {
+    const wt = data.workingTree || {};
+    const jobParts = pool.slice(0, 20).map((j) => {
+      const streamSig = Array.isArray(j.streamItems)
+        ? j.streamItems.map((it) => `${it.id || ""}:${it.kind}:${it.status}:${(it.text || "").length}:${(it.text || "").slice(-24)}`).join(",")
+        : "";
+      return [
+        j.jobId, j.status, j.threadName || "", j.title || "", j.lastEvent || "",
+        j.updatedAt || "", j.tokenUsage?.totalTokens || 0, j.worktreeExists ? 1 : 0,
+        j.pendingRequest?.requestId || "", (j.finalMessage || "").length, (j.reviewText || "").length,
+        j.structuredReview?.findings?.length ?? -1, streamSig,
+        state.expandedJobs.has(j.jobId) ? 1 : 0
+      ].join("|");
+    });
+    return [
+      isSessionMode ? 1 : 0, trackedCount, data.workspaceRoot || "",
+      wt.isGit ? 1 : 0, wt.pending ? 1 : 0, wt.filesCount || 0, wt.added || 0, wt.deleted || 0,
+      state.confirmCleanupJobId,
+      state.inlineComposer ? `${state.inlineComposer.jobId}:${state.inlineComposer.mode}` : "",
+      state.renameTarget ? state.renameTarget.jobId : "",
+      jobParts.join("||")
+    ].join("::");
+  }
+
   function renderJobs(data, { forceRender = false } = {}) {
     const container = $("jobsList");
     const focusSnapshot = captureActiveInputState();
-    if (focusSnapshot && !forceRender) return;
+    if (!forceRender && (focusSnapshot || hasSelectionInside(container))) return;
 
     const pool = getPrimaryJobPool(data);
     const repoPathsByName = new Map();
@@ -1258,6 +1309,10 @@
     const projects = Array.isArray(data.projects) ? data.projects : [];
     const trackedWithJobs = projects.filter((p) => (p.jobCount || 0) > 0);
     const isSessionMode = state.viewScope === "session" && Boolean(syncConversationId());
+
+    const renderSig = buildJobsRenderSig(pool, data, isSessionMode, trackedWithJobs.length);
+    if (!forceRender && state.jobsRenderSig === renderSig) return;
+    state.jobsRenderSig = renderSig;
 
     let html = "";
     if (liveJobs.length > 0) {
@@ -1275,7 +1330,7 @@
         <div class="empty-ico">${ICONS.pulse}</div>
         <div class="empty-title">${esc(isSessionMode ? "当前主会话暂无 Codex 任务" : "该项目暂无 Codex 任务记录")}</div>
         <div class="empty-desc">${esc(isSessionMode
-          ? "在左侧 Antigravity 对话发起 /codex 任务或审查后，实时步骤、日志与结果将在此同步呈现。"
+          ? "在左侧 Antigravity 对话发起 /codex 任务或审查后，Codex 的实时流式输出与结果将在此同步呈现。"
           : "切换到其他项目，或在左侧对话中委派 Codex 后即可在此查看历史。")}</div>
         ${isSessionMode && trackedWithJobs.length > 0 ? `<div class="empty-actions">
           <button type="button" class="btn xs soft" id="browseHistoryBtn">${ICONS.folder}<span>按项目浏览历史 (${trackedWithJobs.length})</span></button>
@@ -1295,13 +1350,6 @@
     container.innerHTML = html;
     bindJobHandlers(data, pool, trackedWithJobs, projects);
 
-    container.querySelectorAll("[data-timeline]").forEach((el) => { el.scrollTop = el.scrollHeight; });
-
-    for (const jobId of state.expandedLogs) {
-      const targetJob = pool.find((j) => j.jobId === jobId && (j.status === "running" || j.status === "awaiting_input" || state.expandedJobs.has(j.jobId)));
-      if (targetJob) loadLog(targetJob.workspaceRoot || data.workspaceRoot, jobId);
-    }
-
     if (focusSnapshot) {
       const restored = container.querySelector(focusSnapshot.selector);
       if (restored) {
@@ -1310,19 +1358,6 @@
           try { restored.setSelectionRange(focusSnapshot.start, focusSnapshot.end); } catch {}
         }
       }
-    }
-  }
-
-  async function loadLog(ws, jobId) {
-    const pre = $("log-" + jobId);
-    if (!pre || !ws) return;
-    try {
-      const r = await apiFetch("/api/log?workspace=" + encodeURIComponent(ws) + "&jobId=" + encodeURIComponent(jobId) + "&lines=120");
-      const d = await r.json();
-      pre.textContent = d.ok && d.lines.length ? d.lines.join("\n") : "(暂无日志输出)";
-      pre.scrollTop = pre.scrollHeight;
-    } catch {
-      pre.textContent = "(日志读取失败)";
     }
   }
 
@@ -1365,15 +1400,6 @@
         const jobId = btn.getAttribute("data-toggle-job");
         if (!jobId) return;
         state.expandedJobs.has(jobId) ? state.expandedJobs.delete(jobId) : state.expandedJobs.add(jobId);
-        rerenderJobs();
-      };
-    });
-
-    document.querySelectorAll("#jobsList [data-toggle-full]").forEach((btn) => {
-      btn.onclick = () => {
-        const jobId = btn.getAttribute("data-toggle-full");
-        if (!jobId) return;
-        state.expandedFullText.has(jobId) ? state.expandedFullText.delete(jobId) : state.expandedFullText.add(jobId);
         rerenderJobs();
       };
     });
@@ -1614,24 +1640,6 @@
     document.querySelectorAll("[data-inline-cancel]").forEach((btn) => {
       btn.onclick = () => { state.inlineComposer = null; rerenderJobs(); };
     });
-
-    document.querySelectorAll("[data-timeline-details]").forEach((det) => {
-      det.ontoggle = () => {
-        const jobId = det.getAttribute("data-timeline-details");
-        det.open ? state.expandedTimelines.add(jobId) : state.expandedTimelines.delete(jobId);
-      };
-    });
-    document.querySelectorAll("[data-log-details]").forEach((det) => {
-      det.ontoggle = () => {
-        const jobId = det.getAttribute("data-log-details");
-        if (det.open) {
-          state.expandedLogs.add(jobId);
-          loadLog(wsOf(jobId), jobId);
-        } else {
-          state.expandedLogs.delete(jobId);
-        }
-      };
-    });
   }
 
   // ── Diff View Rendering ──
@@ -1811,7 +1819,7 @@
       if (state.activeView === "diff" && activeDiffWs && state.diffLoadedForWs !== activeDiffWs) loadDiff();
 
       const anyActive = (data.conversationActiveCount || 0) > 0 || (data.sameWorkspaceActiveCount || 0) > 0;
-      schedulePoll(data.workingTree?.pending ? 450 : (anyActive ? 2500 : 8000));
+      schedulePoll(data.workingTree?.pending ? 450 : (anyActive ? 900 : 8000));
     } catch {
       if (seq === state.pollSeq) schedulePoll(8000);
     }

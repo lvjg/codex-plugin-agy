@@ -275,6 +275,34 @@ function handleRequest(msg) {
 
       send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
 
+      if (prompt.includes("[STREAM_DEMO]")) {
+        const rsId = `rs_${seq++}`;
+        const commId = `msg_${seq++}`;
+        const ansId = `msg_${seq++}`;
+        send({ method: "item/started", params: { threadId, item: { id: rsId, type: "reasoning", summary: [] } } });
+        send({ method: "item/reasoning/summaryPartAdded", params: { threadId, turnId, itemId: rsId, summaryIndex: 0 } });
+        send({ method: "item/reasoning/summaryTextDelta", params: { threadId, turnId, itemId: rsId, summaryIndex: 0, delta: "Checking files " } });
+        send({ method: "item/reasoning/summaryTextDelta", params: { threadId, turnId, itemId: rsId, summaryIndex: 0, delta: "and tests." } });
+        send({ method: "item/completed", params: { threadId, item: { id: rsId, type: "reasoning", summary: ["Checking files and tests."] } } });
+
+        send({ method: "item/started", params: { threadId, item: { id: commId, type: "agentMessage", phase: "commentary", text: "" } } });
+        send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: commId, delta: "Inspecting " } });
+        send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: commId, delta: "the streaming pipeline..." } });
+        send({ method: "item/completed", params: { threadId, item: { id: commId, type: "agentMessage", phase: "commentary", text: "Inspecting the streaming pipeline..." } } });
+
+        send({ method: "item/started", params: { threadId, item: { id: ansId, type: "agentMessage", phase: "final_answer", text: "" } } });
+        send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: ansId, delta: "Streaming " } });
+
+        const finishStream = () => {
+          send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: ansId, delta: "complete!" } });
+          send({ method: "item/completed", params: { threadId, item: { id: ansId, type: "agentMessage", phase: "final_answer", text: "Streaming complete!" } } });
+          send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+        };
+        const timer = setTimeout(finishStream, 550);
+        activeTimers.set(threadId, { timer, turnId, finish: finishStream, finishOnSteer: false });
+        return;
+      }
+
       if (prompt.includes("[CRASH]")) {
         setTimeout(() => process.exit(42), 20);
         return;

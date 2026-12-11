@@ -35,10 +35,9 @@ const DEFAULT_CAPABILITIES = {
   experimentalApi: false,
   requestAttestation: false,
   optOutNotificationMethods: [
-    "item/agentMessage/delta",
-    "item/reasoning/summaryTextDelta",
-    "item/reasoning/summaryPartAdded",
-    "item/reasoning/textDelta"
+    "item/reasoning/textDelta",
+    "item/commandExecution/outputDelta",
+    "item/fileChange/outputDelta"
   ]
 };
 

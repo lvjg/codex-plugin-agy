@@ -29,7 +29,7 @@ import {
   updateThreadNameInWorkspace,
   upsertJob
 } from "./state-store.mjs";
-import { cancelTurn, collectTouchedFiles } from "./turn-capture.mjs";
+import { cancelTurn, collectTouchedFiles, serializeStreamItems } from "./turn-capture.mjs";
 import { truncateUtf8Bytes } from "./utf8.mjs";
 import { canonicalizePath, resolveWorkspaceRoot } from "./workspace.mjs";
 import { createIsolatedWorktree, removeIsolatedWorktree } from "./worktree.mjs";
@@ -337,6 +337,10 @@ export class CodexJobManager {
     if (!live) {
       return;
     }
+    if (live._persistTimer) {
+      clearTimeout(live._persistTimer);
+      live._persistTimer = null;
+    }
     this.liveJobs.delete(live.jobId);
     for (const [tid, jid] of this.threadToJobId.entries()) {
       if (jid === live.jobId) {
@@ -410,25 +414,46 @@ export class CodexJobManager {
 
   #createProgressHandler(live, defaultPhase) {
     let lastPersistMs = 0;
-    return ({ message, phase }) => {
+    const persistNow = () => {
+      if (live._persistTimer) {
+        clearTimeout(live._persistTimer);
+        live._persistTimer = null;
+      }
+      lastPersistMs = Date.now();
+      if (!this.liveJobs.has(live.jobId)) {
+        return;
+      }
+      try {
+        upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
+      } catch {
+        // Non-fatal progress snapshot persistence failure.
+      }
+    };
+    return ({ message, phase, streamDelta }) => {
       live.updatedAt = new Date().toISOString();
       if (message) {
         appendJobLog(live.logPath, `[${phase ?? defaultPhase}] ${message}`);
       }
       const nowMs = Date.now();
-      if (message || nowMs - lastPersistMs >= 500) {
-        lastPersistMs = nowMs;
-        try {
-          upsertJob(live.workspaceRoot, this.#serializeJobRecord(live));
-        } catch {
-          // Non-fatal progress snapshot persistence failure.
-        }
+      const intervalMs = streamDelta ? 350 : 500;
+      if (message || nowMs - lastPersistMs >= intervalMs) {
+        persistNow();
+      } else if (streamDelta && !live._persistTimer) {
+        live._persistTimer = setTimeout(persistNow, intervalMs);
+        live._persistTimer.unref?.();
       }
     };
   }
 
   #serializeJobRecord(live) {
     const elapsedMs = computeJobElapsedMs(live);
+    const isActive = live.status === "running" || live.status === "awaiting_input";
+    const rawStreamItems = live.capture?.streamItems ?? live.streamItems ?? [];
+    const streamItems = serializeStreamItems(rawStreamItems, {
+      finalMessage: live.finalMessage ?? "",
+      reviewText: live.reviewText ?? "",
+      isActive
+    });
     return {
       jobId: live.jobId,
       kind: live.kind,
@@ -444,6 +469,7 @@ export class CodexJobManager {
       phase: live.capture?.phase ?? live.phase ?? null,
       lastEvent: live.capture?.lastEvent ?? live.lastEvent ?? null,
       recentEvents: live.capture?.recentEvents ? [...live.capture.recentEvents] : (live.recentEvents ?? []),
+      streamItems,
       tokenUsage: live.capture?.tokenUsage ?? live.tokenUsage ?? null,
       ownerPid: live.ownerPid ?? process.pid,
       ephemeral: Boolean(live.ephemeral),

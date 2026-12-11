@@ -1,6 +1,6 @@
 {
   "display_name": "Codex 控制台",
-  "description": "实时监控 Codex 任务进度、结构化步骤时间线、Token 与账户剩余额度、着色 Git Diff，并支持运行中 Steer 纠偏、停止与审批。",
+  "description": "实时流式展示 Codex 推理、回复与审查结果、Token 与账户剩余额度、着色 Git Diff，并支持运行中 Steer 纠偏、停止与审批。",
   "command": "node",
   "args": ["server.mjs"],
   "restart_policy": "on-failure",

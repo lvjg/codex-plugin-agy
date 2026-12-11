@@ -63,6 +63,100 @@ export function registerThread(state, threadId, options = {}) {
 }
 
 const MAX_RECENT_EVENTS = 30;
+const MAX_STREAM_ITEMS = 24;
+const MAX_STREAM_TOTAL_CHARS = 48 * 1024;
+
+function isPrimaryThread(state, threadId) {
+  return !threadId || threadId === state.threadId || threadId === state.rootThreadId;
+}
+
+function upsertStreamItem(state, id, kind, patch = {}) {
+  if (!state || !id) {
+    return null;
+  }
+  let entry = state.streamItems.find((it) => it.id === id);
+  if (!entry) {
+    entry = {
+      id,
+      kind,
+      phase: patch.phase ?? null,
+      text: patch.text ?? "",
+      status: patch.status ?? "streaming",
+      _parts: kind === "reasoning" ? [] : null
+    };
+    state.streamItems.push(entry);
+    if (state.streamItems.length > MAX_STREAM_ITEMS) {
+      state.streamItems.splice(0, state.streamItems.length - MAX_STREAM_ITEMS);
+    }
+  } else {
+    if (patch.phase !== undefined) entry.phase = patch.phase;
+    if (patch.text !== undefined) entry.text = patch.text;
+    if (patch.status !== undefined) entry.status = patch.status;
+  }
+  return entry;
+}
+
+function removeEmptyStreamItem(state, id) {
+  const idx = state.streamItems.findIndex((it) => it.id === id);
+  if (idx !== -1 && !String(state.streamItems[idx].text ?? "").trim()) {
+    state.streamItems.splice(idx, 1);
+  }
+}
+
+function finalizeStreamItems(state) {
+  for (let i = state.streamItems.length - 1; i >= 0; i -= 1) {
+    const it = state.streamItems[i];
+    if (!String(it.text ?? "").trim()) {
+      state.streamItems.splice(i, 1);
+    } else if (it.status === "streaming") {
+      it.status = "completed";
+    }
+  }
+}
+
+export function serializeStreamItems(items, { finalMessage = "", reviewText = "", isActive = false } = {}) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+  const cleaned = [];
+  for (const it of items) {
+    const text = String(it?.text ?? "");
+    if (!text.trim()) continue;
+    cleaned.push({
+      id: it.id ?? null,
+      kind: it.kind || "message",
+      phase: it.phase ?? null,
+      text,
+      status: it.status === "streaming" && isActive ? "streaming" : "completed"
+    });
+  }
+  if (cleaned.length === 0) {
+    return [];
+  }
+  // Avoid duplicating storage in state.json when a finished job only emitted one message identical to finalMessage/reviewText.
+  if (!isActive && cleaned.length === 1 && cleaned[0].kind === "message") {
+    const primaryText = String(reviewText || finalMessage || "").trim();
+    if (primaryText && cleaned[0].text.trim() === primaryText) {
+      return [];
+    }
+  }
+  // Enforce a total char budget from newest backwards so the latest/final output stays intact.
+  const kept = [];
+  let remaining = MAX_STREAM_TOTAL_CHARS;
+  for (let i = cleaned.length - 1; i >= 0 && kept.length < MAX_STREAM_ITEMS; i -= 1) {
+    const entry = cleaned[i];
+    if (entry.text.length <= remaining) {
+      kept.push(entry);
+      remaining -= entry.text.length;
+    } else if (kept.length === 0) {
+      kept.push({ ...entry, text: entry.text.slice(-remaining) });
+      break;
+    } else {
+      break;
+    }
+  }
+  return kept.reverse();
+}
 
 function pushRecentEvent(state, event) {
   if (!state || !event || !event.summary) {
@@ -283,6 +377,7 @@ export function completeTurn(state, turn = null, options = {}) {
     return;
   }
   clearCompletionTimer(state);
+  finalizeStreamItems(state);
   state.completed = true;
 
   if (turn) {
@@ -314,6 +409,7 @@ export function failTurn(state, error) {
     return;
   }
   clearCompletionTimer(state);
+  finalizeStreamItems(state);
   state.completed = true;
   state.error = error instanceof Error ? { message: error.message } : error;
   state.finalTurn = { id: state.turnId ?? "failed-turn", status: "failed" };
@@ -326,6 +422,7 @@ export function cancelTurn(state, reason = "Interrupted by caller.") {
     return;
   }
   clearCompletionTimer(state);
+  finalizeStreamItems(state);
   state.completed = true;
   state.finalTurn = { id: state.turnId ?? "cancelled-turn", status: "interrupted" };
   emitProgress(state, reason, "cancelled");
@@ -383,6 +480,7 @@ export function createTurnCaptureState(threadId, options = {}) {
     error: null,
     fileChanges: [],
     recentEvents: [],
+    streamItems: [],
     tokenUsage: null,
     onProgress: options.onProgress ?? null,
     onThreadRegistered: options.onThreadRegistered ?? null
@@ -422,11 +520,67 @@ function recordItem(state, item, lifecycle, threadId = null) {
   }
 
   if (item.type === "agentMessage") {
-    if (item.text && (!threadId || threadId === state.threadId || threadId === state.rootThreadId)) {
-      state.lastAgentMessage = item.text;
-      if (lifecycle === "completed" && item.phase === "final_answer") {
-        state.finalAnswerSeen = true;
-        scheduleInferredCompletion(state);
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `msg_${state.streamItems.length + 1}`;
+      if (lifecycle === "started") {
+        upsertStreamItem(state, id, "message", {
+          phase: item.phase ?? null,
+          text: typeof item.text === "string" ? item.text : "",
+          status: "streaming"
+        });
+      } else {
+        const prev = state.streamItems.find((it) => it.id === id);
+        const text = typeof item.text === "string" && item.text ? item.text : (prev?.text ?? "");
+        const phase = item.phase ?? prev?.phase ?? null;
+        if (text.trim()) {
+          upsertStreamItem(state, id, "message", { phase, text, status: "completed" });
+        } else {
+          removeEmptyStreamItem(state, id);
+        }
+      }
+      if (item.text) {
+        state.lastAgentMessage = item.text;
+        if (lifecycle === "completed" && item.phase === "final_answer") {
+          state.finalAnswerSeen = true;
+          scheduleInferredCompletion(state);
+        }
+      }
+    }
+    return;
+  }
+
+  if (item.type === "reasoning") {
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `rs_${state.streamItems.length + 1}`;
+      const summaryText = Array.isArray(item.summary)
+        ? item.summary.map((s) => String(s ?? "").trim()).filter(Boolean).join("\n\n")
+        : "";
+      if (lifecycle === "started") {
+        upsertStreamItem(state, id, "reasoning", { text: summaryText, status: "streaming" });
+      } else {
+        const prev = state.streamItems.find((it) => it.id === id);
+        const text = summaryText || (prev?.text ?? "");
+        if (text.trim()) {
+          upsertStreamItem(state, id, "reasoning", { text, status: "completed" });
+        } else {
+          removeEmptyStreamItem(state, id);
+        }
+      }
+    }
+    return;
+  }
+
+  if (item.type === "plan") {
+    if (isPrimaryThread(state, threadId)) {
+      const id = item.id || `plan_${state.streamItems.length + 1}`;
+      const prev = state.streamItems.find((it) => it.id === id);
+      const text = typeof item.text === "string" && item.text ? item.text : (prev?.text ?? "");
+      if (lifecycle === "started") {
+        upsertStreamItem(state, id, "plan", { text, status: "streaming" });
+      } else if (text.trim()) {
+        upsertStreamItem(state, id, "plan", { text, status: "completed" });
+      } else {
+        removeEmptyStreamItem(state, id);
       }
     }
     return;
@@ -497,6 +651,68 @@ export function applyTurnNotification(state, message) {
         emitProgress(state, update.message, update.phase, itemEvent);
       } else if (itemEvent) {
         pushRecentEvent(state, itemEvent);
+        state.onProgress?.({ message: null, phase: state.phase, streamDelta: true });
+      } else if (
+        isPrimaryThread(state, msgThreadId) &&
+        (message.params?.item?.type === "reasoning" || message.params?.item?.type === "plan")
+      ) {
+        state.onProgress?.({ message: null, phase: state.phase, streamDelta: true });
+      }
+      break;
+    }
+
+    case "item/agentMessage/delta": {
+      const delta = typeof message.params?.delta === "string" ? message.params.delta : "";
+      const itemId = message.params?.itemId;
+      if (delta && itemId && isPrimaryThread(state, msgThreadId)) {
+        const entry = upsertStreamItem(state, itemId, "message", { status: "streaming" });
+        if (entry) {
+          entry.text += delta;
+          state.lastAgentMessage = entry.text;
+          state.onProgress?.({ message: null, phase: state.phase, streamDelta: true });
+        }
+      }
+      break;
+    }
+
+    case "item/reasoning/summaryPartAdded": {
+      const itemId = message.params?.itemId;
+      const idx = Number.isInteger(message.params?.summaryIndex) ? message.params.summaryIndex : 0;
+      if (itemId && isPrimaryThread(state, msgThreadId)) {
+        const entry = upsertStreamItem(state, itemId, "reasoning", { status: "streaming" });
+        if (entry) {
+          if (!Array.isArray(entry._parts)) entry._parts = [];
+          if (entry._parts[idx] === undefined) entry._parts[idx] = "";
+        }
+      }
+      break;
+    }
+
+    case "item/reasoning/summaryTextDelta": {
+      const delta = typeof message.params?.delta === "string" ? message.params.delta : "";
+      const itemId = message.params?.itemId;
+      const idx = Number.isInteger(message.params?.summaryIndex) ? message.params.summaryIndex : 0;
+      if (delta && itemId && isPrimaryThread(state, msgThreadId)) {
+        const entry = upsertStreamItem(state, itemId, "reasoning", { status: "streaming" });
+        if (entry) {
+          if (!Array.isArray(entry._parts)) entry._parts = [];
+          entry._parts[idx] = (entry._parts[idx] ?? "") + delta;
+          entry.text = entry._parts.map((p) => String(p ?? "").trim()).filter(Boolean).join("\n\n");
+          state.onProgress?.({ message: null, phase: state.phase, streamDelta: true });
+        }
+      }
+      break;
+    }
+
+    case "item/plan/delta": {
+      const delta = typeof message.params?.delta === "string" ? message.params.delta : "";
+      const itemId = message.params?.itemId;
+      if (delta && itemId && isPrimaryThread(state, msgThreadId)) {
+        const entry = upsertStreamItem(state, itemId, "plan", { status: "streaming" });
+        if (entry) {
+          entry.text += delta;
+          state.onProgress?.({ message: null, phase: state.phase, streamDelta: true });
+        }
       }
       break;
     }

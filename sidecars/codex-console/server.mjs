@@ -36,7 +36,6 @@ import {
   listJobsByConversation,
   loadState,
   normalizePersistedJob,
-  readLogTail,
   setConfig,
   updateThreadNameInWorkspace,
   upsertJob
@@ -503,20 +502,6 @@ export function createConsoleApi(options = {}) {
     return { ...diff, source: "workspace" };
   }
 
-  function getLog(params = {}) {
-    const workspaceRoot = resolveExistingWorkspaceRoot(params.workspace);
-    const jobId = trimmedStr(params.jobId);
-    const lines = Math.max(10, Math.min(400, Number(params.lines) || 120));
-    if (!workspaceRoot || !jobId) {
-      return { ok: false, error: "Both `workspace` and `jobId` are required.", lines: [] };
-    }
-    const job = getJob(workspaceRoot, jobId);
-    if (!job?.logPath) {
-      return { ok: false, error: `Job not found: ${jobId}`, lines: [] };
-    }
-    return { ok: true, jobId, logPath: job.logPath, lines: readLogTail(job.logPath, lines) };
-  }
-
   async function dispatchControlAction({ jobId, ownerPid, action, payload, liveHandler }) {
     if (jobManager?.liveJobs?.has(jobId)) {
       try {
@@ -808,7 +793,6 @@ export function createConsoleApi(options = {}) {
     getOptions,
     getQuota,
     getDiff,
-    getLog,
     startTask: startTaskAction,
     startReview: startReviewAction,
     forkThread: forkThreadAction,
@@ -896,7 +880,6 @@ function buildApiRoutes(api) {
     ["GET", "/api/options", (p) => api.getOptions(p)],
     ["GET", "/api/quota", (p) => api.getQuota(p)],
     ["GET", "/api/diff", (p) => api.getDiff(p)],
-    ["GET", "/api/log", (p) => api.getLog(p)],
     ["POST", "/api/task", (p) => api.startTask(p)],
     ["POST", "/api/review", (p) => api.startReview(p)],
     ["POST", "/api/fork", (p) => api.forkThread(p)],
