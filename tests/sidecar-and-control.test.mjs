@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
 import { runCommand } from "../scripts/lib/process.mjs";
 import { getPluginDataRoot, upsertJob } from "../scripts/lib/state-store.mjs";
+import { applyTurnNotification, createTurnCaptureState } from "../scripts/lib/turn-capture.mjs";
 import { CONSOLE_API_VERSION, createConsoleApi, extractSdkParams } from "../sidecars/codex-console/server.mjs";
 import { createTempGitRepo, getDeadPid, withTempPluginData } from "./test-helpers.mjs";
 
@@ -527,7 +528,7 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.equal(doneJob.streamItems[2].text, "npm test");
     assert.equal(doneJob.streamItems[3].text, "Streaming complete!");
 
-    // 8. Native Codex rollout JSONL hydration when expanded (for historical or un-restarted-MCP jobs with empty streamItems)
+    // 8. Native Codex rollout JSONL hydration, subagent dedup, incremental append, scope slimming, and sinceVersion
     const nowDate = new Date();
     const rolloutDir = path.join(
       fakeCodexDir,
@@ -555,6 +556,14 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
           payload: {
             type: "item_completed",
             turn_id: jobA.turnId,
+            item: { type: "SubAgentActivity", id: "call_sub_1", kind: "started", agent_thread_id: "sub-thr-1", agent_path: "/root/explorer_alpha" }
+          }
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: jobA.turnId,
             item: { type: "CommandExecution", id: "r_cmd_1", command: ["/bin/zsh", "-lc", "git status --short"], exit_code: 0, status: "completed" }
           }
         })
@@ -563,10 +572,129 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     );
     const expandedStatus = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", expand: jobA.jobId, fast: true });
     const hydratedJobA = expandedStatus.conversationJobs.find((j) => j.jobId === jobA.jobId);
-    assert.equal(hydratedJobA.streamItems.length, 2);
+    assert.equal(hydratedJobA.streamItems.length, 3);
     assert.equal(hydratedJobA.streamItems[0].text, "Checking repo A files.");
-    assert.equal(hydratedJobA.streamItems[1].kind, "command");
-    assert.equal(hydratedJobA.streamItems[1].text, "git status --short");
+    assert.equal(hydratedJobA.streamItems[1].kind, "subagent");
+    assert.equal(hydratedJobA.streamItems[1].text, "explorer_alpha");
+    assert.equal(hydratedJobA.streamItems[2].kind, "command");
+    assert.equal(hydratedJobA.streamItems[2].text, "git status --short");
+
+    // Incremental rollout append: completing the same subagent deduplicates in-place + Chinese UTF-8 message appends cleanly
+    fs.appendFileSync(
+      rolloutFile,
+      [
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: jobA.turnId,
+            item: { type: "SubAgentActivity", id: "subagent-completed-1", kind: "completed", agent_thread_id: "sub-thr-1", agent_path: "/root/explorer_alpha" }
+          }
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: jobA.turnId,
+            item: { type: "AgentMessage", id: "r_msg_2", phase: "final_answer", content: [{ type: "Text", text: "增量读取验证完成 ✅" }] }
+          }
+        })
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    // Also append a truncated in-flight line fragment that must not corrupt incremental parsing
+    fs.appendFileSync(rolloutFile, '{"type":"event_msg","payload":{"type":"item_comp', "utf8");
+
+    const expandedAfterAppend = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", expand: jobA.jobId, fast: true });
+    const hydratedAfterAppend = expandedAfterAppend.conversationJobs.find((j) => j.jobId === jobA.jobId);
+    assert.equal(hydratedAfterAppend.streamItems.length, 4, "Subagent started+completed should merge into 1 row");
+    assert.equal(hydratedAfterAppend.streamItems.filter((it) => it.kind === "subagent").length, 1);
+    assert.equal(hydratedAfterAppend.streamItems[1].status, "completed");
+    assert.equal(hydratedAfterAppend.streamItems[3].text, "增量读取验证完成 ✅");
+    assert.notEqual(expandedAfterAppend.statusVersion, expandedStatus.statusVersion, "Rollout append must invalidate statusVersion");
+
+    // 9. Scoped lean payloads + sinceVersion short-circuiting
+    const sessionSlim = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", scope: "session", fast: true });
+    assert.deepEqual(sessionSlim.jobs, [], "scope=session should omit duplicate workspace jobs list");
+    assert.ok(sessionSlim.conversationJobs.length >= 2);
+    assert.equal(typeof sessionSlim.statusVersion, "string");
+    const slimJobA = sessionSlim.conversationJobs.find((j) => j.jobId === jobA.jobId);
+    assert.deepEqual(slimJobA.streamItems, [], "Collapsed job in scope mode omits streamItems");
+    assert.equal(slimJobA.detailOmitted, true, "Collapsed job in scope mode marks detailOmitted");
+    assert.equal("recentEvents" in slimJobA && slimJobA.recentEvents !== undefined, false, "Completed job omits recentEvents");
+
+    const sessionUnchanged = await api.getStatus({
+      workspace: repoA,
+      conversationId: "conv-shared",
+      scope: "session",
+      fast: true,
+      sinceVersion: sessionSlim.statusVersion
+    });
+    assert.deepEqual(sessionUnchanged, {
+      unchanged: true,
+      statusVersion: sessionSlim.statusVersion,
+      uiRevision: sessionSlim.uiRevision
+    });
+
+    const sessionForced = await api.getStatus({
+      workspace: repoA,
+      conversationId: "conv-shared",
+      scope: "session",
+      fast: true,
+      refresh: true,
+      sinceVersion: sessionSlim.statusVersion
+    });
+    assert.equal(sessionForced.unchanged, undefined, "refresh=true must bypass sinceVersion short-circuit");
+    assert.ok(sessionForced.conversationJobs.length >= 2);
+
+    const sessionExpanded = await api.getStatus({
+      workspace: repoA,
+      conversationId: "conv-shared",
+      scope: "session",
+      expand: jobA.jobId,
+      fast: true,
+      sinceVersion: sessionSlim.statusVersion
+    });
+    assert.equal(sessionExpanded.unchanged, undefined, "Changing expand must invalidate statusVersion");
+    const expandedSlimA = sessionExpanded.conversationJobs.find((j) => j.jobId === jobA.jobId);
+    assert.equal(expandedSlimA.detailOmitted, undefined);
+    assert.equal(expandedSlimA.streamItems.length, 4);
+
+    const projectSlim = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", scope: "project", fast: true });
+    assert.deepEqual(projectSlim.conversationJobs, [], "scope=project should omit conversationJobs");
+    assert.ok(projectSlim.jobs.length >= 2);
+    assert.equal(projectSlim.conversationActiveCount, 0);
+
+    // 10. Live turn-capture subagent lifecycle: spawn_agent & item/completed(kind=started) stay running, dedup in-place, preserve friendly label
+    const cap = createTurnCaptureState("thr-main");
+    applyTurnNotification(cap, {
+      method: "item/completed",
+      params: { threadId: "thr-main", item: { type: "collabAgentToolCall", id: "c1", tool: "spawn_agent", status: "completed", receiverThreadIds: ["sub-1"] } }
+    });
+    assert.equal(cap.streamItems.length, 1);
+    assert.equal(cap.streamItems[0].status, "running", "spawn_agent completion must not mark subagent completed");
+
+    applyTurnNotification(cap, {
+      method: "item/completed",
+      params: { threadId: "thr-main", item: { type: "subAgentActivity", id: "sa1", kind: "started", agentThreadId: "sub-1", agentPath: "/root/auditor" } }
+    });
+    assert.equal(cap.streamItems.length, 1, "subAgentActivity merges into sub:sub-1 in place");
+    assert.equal(cap.streamItems[0].text, "auditor");
+    assert.equal(cap.streamItems[0].status, "running", "subAgentActivity kind=started delivered via item/completed must remain running");
+
+    applyTurnNotification(cap, {
+      method: "item/completed",
+      params: { threadId: "thr-main", item: { type: "subAgentActivity", id: "sa2", kind: "completed", agentThreadId: "sub-1", agentPath: "/root/auditor" } }
+    });
+    assert.equal(cap.streamItems.length, 1);
+    assert.equal(cap.streamItems[0].status, "completed");
+
+    applyTurnNotification(cap, {
+      method: "item/completed",
+      params: { threadId: "thr-main", item: { type: "collabAgentToolCall", id: "c2", tool: "wait", status: "completed", receiverThreadIds: ["sub-1"] } }
+    });
+    assert.equal(cap.streamItems.length, 1);
+    assert.equal(cap.streamItems[0].text, "auditor", "wait collabAgentToolCall must preserve friendly agent label");
   } finally {
     await api.close();
     await manager.close();

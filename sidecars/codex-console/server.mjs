@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -33,9 +34,8 @@ import {
   computeJobElapsedMs,
   getJob,
   isJobActive,
-  listJobs,
   listJobsByConversation,
-  loadState,
+  loadStateReadOnly,
   normalizePersistedJob,
   setConfig,
   updateThreadNameInWorkspace,
@@ -287,41 +287,199 @@ export function createConsoleApi(options = {}) {
     return summary;
   }
 
-  function enrichJobRecord(rawJob, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot, expandedJobIds }) {
+  function compactStructuredReview(rev) {
+    if (!rev || typeof rev !== "object") return rev ?? null;
+    return {
+      verdict: rev.verdict ?? null,
+      summary: rev.summary ?? null,
+      findings: Array.isArray(rev.findings) ? rev.findings.map((f) => ({ severity: f?.severity ?? "low" })) : []
+    };
+  }
+
+  function firstLineSnippet(raw, maxLen = 180) {
+    const s = String(raw ?? "").trim();
+    if (!s) return "";
+    const line = s.split(/\r?\n/).find((l) => l.trim() && !l.trim().startsWith("```")) || s;
+    return line.trim().slice(0, maxLen);
+  }
+
+  function enrichJobRecord(
+    rawJob,
+    {
+      nowMs,
+      sessionTitles,
+      conversationId,
+      primaryWorkspaceRoot,
+      primaryCanonical,
+      expandedJobIds,
+      slimCollapsed = false
+    }
+  ) {
     const j = normalizePersistedJob(rawJob);
     const jobWs = j.workspaceRoot || primaryWorkspaceRoot || "";
     const nativeName = cleanNativeThreadName(j.threadName) || (j.threadId ? sessionTitles.get(j.threadId) || "" : "");
     const isActive = j.status === "running" || j.status === "awaiting_input";
-    let streamItems = Array.isArray(j.streamItems) ? j.streamItems : [];
-    if (
-      streamItems.length === 0 &&
-      j.threadId &&
-      (isActive || (expandedJobIds && expandedJobIds.has(j.jobId)))
-    ) {
-      streamItems = readCodexRolloutStreamItems(j.threadId, {
-        turnId: j.turnId ?? null,
-        startedAt: j.startedAt ?? null,
-        codexConfigPath,
-        isActive,
-        finalMessage: j.finalMessage ?? "",
-        reviewText: j.reviewText ?? ""
-      });
+    const isExpanded = Boolean(expandedJobIds && expandedJobIds.has(j.jobId));
+    const includeDetail = !slimCollapsed || isActive || isExpanded;
+    const isRetryable = j.status === "failed" || j.status === "cancelled" || j.status === "stale";
+
+    let streamItems = [];
+    if (includeDetail) {
+      streamItems = Array.isArray(j.streamItems) ? j.streamItems : [];
+      if (streamItems.length === 0 && j.threadId && (isActive || isExpanded)) {
+        streamItems = readCodexRolloutStreamItems(j.threadId, {
+          turnId: j.turnId ?? null,
+          startedAt: j.startedAt ?? null,
+          codexConfigPath,
+          isActive,
+          finalMessage: j.finalMessage ?? "",
+          reviewText: j.reviewText ?? ""
+        });
+      }
     }
-    return {
+
+    const hasOwnHeadline = Boolean(nativeName || (j.title && j.title.trim()) || j.structuredReview?.summary);
+    const finalMessage = includeDetail
+      ? (j.finalMessage ?? null)
+      : (!hasOwnHeadline && !j.reviewText ? firstLineSnippet(j.finalMessage) || null : null);
+    const reviewText = includeDetail
+      ? (j.reviewText ?? null)
+      : (!hasOwnHeadline ? firstLineSnippet(j.reviewText) || null : null);
+    const structuredReview = includeDetail
+      ? (j.structuredReview ?? null)
+      : compactStructuredReview(j.structuredReview);
+    const detailOmitted =
+      !includeDetail &&
+      Boolean(
+        j.threadId ||
+          (Array.isArray(j.streamItems) && j.streamItems.length > 0) ||
+          j.finalMessage ||
+          j.reviewText ||
+          (j.structuredReview && Array.isArray(j.structuredReview.findings) && j.structuredReview.findings.length > 0) ||
+          (isRetryable && (j.prompt || j.focus))
+      );
+
+    const isCrossProject = Boolean(
+      primaryCanonical &&
+        jobWs &&
+        jobWs !== primaryWorkspaceRoot &&
+        jobWs !== primaryCanonical &&
+        canonicalizePath(jobWs) !== primaryCanonical
+    );
+
+    const out = {
       ...j,
       streamItems,
+      recentEvents: isActive && streamItems.length === 0 ? (j.recentEvents ?? []) : undefined,
+      prompt: includeDetail && isRetryable ? (j.prompt ?? null) : undefined,
+      focus: includeDetail && isRetryable ? (j.focus ?? null) : undefined,
+      structuredOutput: undefined,
+      logPath: undefined,
+      finalMessage,
+      reviewText,
+      structuredReview,
       workspaceRoot: jobWs || null,
       workspaceName: j.workspaceName || (jobWs ? path.basename(jobWs) || jobWs : null),
       threadName: nativeName || null,
       elapsedMs: computeJobElapsedMs(j, nowMs),
       worktreeExists: Boolean(j.worktreePath && fs.existsSync(j.worktreePath)),
       isCurrentConversation: Boolean(conversationId && j.conversationId === conversationId),
-      isCrossProject: Boolean(
-        primaryWorkspaceRoot &&
-          jobWs &&
-          canonicalizePath(jobWs) !== canonicalizePath(primaryWorkspaceRoot)
-      )
+      isCrossProject
     };
+    if (detailOmitted) {
+      out.detailOmitted = true;
+    }
+    return out;
+  }
+
+  function summarizeJobForVersion(j) {
+    const items = Array.isArray(j.streamItems) ? j.streamItems : [];
+    let streamChars = 0;
+    let streamStates = "";
+    for (const it of items) {
+      streamChars += (it.text ? it.text.length : 0) + (it.output ? it.output.length : 0);
+      streamStates += `${it.status?.[0] || ""}${it.exitCode ?? ""},`;
+    }
+    const lastIt = items.length > 0 ? items[items.length - 1] : null;
+    const rev = Array.isArray(j.recentEvents) ? j.recentEvents : [];
+    const lastEv = rev.length > 0 ? rev[rev.length - 1] : null;
+    return [
+      j.jobId,
+      j.status,
+      j.updatedAt || "",
+      j.threadName || "",
+      j.title || "",
+      j.lastEvent || "",
+      j.error || "",
+      j.worktreeExists ? 1 : 0,
+      j.pendingRequest?.requestId || "",
+      j.tokenUsage?.totalTokens || 0,
+      j.filesChanged?.length || 0,
+      j.structuredReview?.findings?.length ?? -1,
+      j.finalMessage ? j.finalMessage.length : 0,
+      j.reviewText ? j.reviewText.length : 0,
+      j.detailOmitted ? 1 : 0,
+      items.length,
+      streamChars,
+      streamStates,
+      lastIt ? `${lastIt.id || ""}:${lastIt.kind}:${(lastIt.text || "").slice(-24)}` : "",
+      rev.length,
+      lastEv ? `${lastEv.id || ""}:${lastEv.status}:${lastEv.summary || ""}` : ""
+    ].join("|");
+  }
+
+  function computeStatusVersion({
+    uiRevision,
+    scope,
+    conversationId,
+    workspaceRoot,
+    expandedKey,
+    defaults,
+    available,
+    version,
+    auth,
+    quota,
+    config,
+    workingTree,
+    projects,
+    conversationActiveCount,
+    sameWorkspaceActiveCount,
+    otherConversationWriteConflict,
+    conversationJobs,
+    jobs
+  }) {
+    const h = createHash("sha1");
+    h.update(CONSOLE_API_VERSION);
+    h.update("\n");
+    h.update(
+      JSON.stringify({
+        uiRevision,
+        scope,
+        conversationId,
+        workspaceRoot: workspaceRoot || "",
+        expandedKey,
+        defaults,
+        available,
+        version,
+        auth,
+        quota,
+        config,
+        workingTree,
+        projects: projects.map((p) => `${p.path}:${p.source}:${p.jobCount || 0}`),
+        conversationActiveCount,
+        sameWorkspaceActiveCount,
+        otherConversationWriteConflict
+      })
+    );
+    for (const j of conversationJobs) {
+      h.update("\nC:");
+      h.update(summarizeJobForVersion(j));
+    }
+    for (const j of jobs) {
+      h.update("\nW:");
+      h.update(summarizeJobForVersion(j));
+    }
+    return h.digest("hex").slice(0, 16);
   }
 
   function resolveMergedDefaults(tomlDefs, authOverride) {
@@ -344,6 +502,10 @@ export function createConsoleApi(options = {}) {
     const conversationId = trimmedStr(params.conversationId);
     const fast = isTruthyFlag(params.fast);
     const forceRefresh = isTruthyFlag(params.refresh);
+    const rawScope = trimmedStr(params.scope);
+    const scope = rawScope === "session" || rawScope === "project" ? rawScope : "";
+    const slimCollapsed = scope !== "";
+    const sinceVersion = trimmedStr(params.sinceVersion);
     const expandedJobIds = new Set(
       trimmedStr(params.expand)
         .split(",")
@@ -351,15 +513,16 @@ export function createConsoleApi(options = {}) {
         .filter(Boolean)
         .slice(0, 10)
     );
+    const expandedKey = [...expandedJobIds].sort().join(",");
 
     const projects = getProjectsFast(hostWs, forceRefresh);
-    if (requestedWs && !projects.some((p) => canonicalizePath(p.path) === canonicalizePath(requestedWs))) {
+    if (requestedWs && !projects.some((p) => p.path === requestedWs || canonicalizePath(p.path) === requestedWs)) {
       projects.unshift({
         name: path.basename(requestedWs) || requestedWs,
         path: requestedWs,
         source: "workspace",
         lastUsedAt: null,
-        jobCount: listJobs(requestedWs).length
+        jobCount: loadStateReadOnly(requestedWs).jobs.length
       });
     }
 
@@ -371,23 +534,107 @@ export function createConsoleApi(options = {}) {
     const inferredConvWs = rawConvJobs[0]?.workspaceRoot ? resolveExistingWorkspaceRoot(rawConvJobs[0].workspaceRoot) : "";
     const workspaceRoot = requestedWs || hostWs || inferredConvWs || "";
     const primaryWsForCrossCheck = hostWs || workspaceRoot || "";
+    const primaryConvCanonical = primaryWsForCrossCheck ? canonicalizePath(primaryWsForCrossCheck) : "";
 
-    const conversationJobs = rawConvJobs.map((j) =>
-      enrichJobRecord(j, { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: primaryWsForCrossCheck, expandedJobIds })
-    );
-    const conversationActiveCount = conversationJobs.filter(
+    const conversationJobs =
+      scope === "project"
+        ? []
+        : rawConvJobs.map((j) =>
+            enrichJobRecord(j, {
+              nowMs,
+              sessionTitles,
+              conversationId,
+              primaryWorkspaceRoot: primaryWsForCrossCheck,
+              primaryCanonical: primaryConvCanonical,
+              expandedJobIds,
+              slimCollapsed
+            })
+          );
+    const conversationActiveCount = rawConvJobs.filter(
       (j) => j.status === "running" || j.status === "awaiting_input"
     ).length;
 
     // Zero-process status path: never spawn codex app-server inside getStatus().
+    const uiRevision = getUiRevision();
     const tomlDefs = readTomlDefaults(codexConfigPath);
     const defaults = resolveMergedDefaults(tomlDefs, probeCache.auth);
     const available = probeCache.available !== null ? probeCache.available : Boolean(getBinaryFast());
     const auth = probeCache.auth ?? readLocalAuthPresence(codexConfigPath, tomlDefs);
 
-    const basePayload = {
+    let config = null;
+    let workingTree = { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
+    let jobs = [];
+    let sameWorkspaceActiveCount = 0;
+    let otherConversationWriteConflict = false;
+
+    if (workspaceRoot) {
+      const wsState = loadStateReadOnly(workspaceRoot);
+      config = wsState.config;
+      workingTree = getWorkingTreeForStatus(workspaceRoot, { fast, forceRefresh });
+      const normalizedWsJobs = wsState.jobs.map((j) => normalizePersistedJob(j));
+      const activeWsJobs = normalizedWsJobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
+      sameWorkspaceActiveCount = activeWsJobs.length;
+      otherConversationWriteConflict = Boolean(
+        conversationId &&
+          activeWsJobs.some(
+            (j) =>
+              j.conversationId &&
+              j.conversationId !== conversationId &&
+              j.kind === "task" &&
+              j.mode === "workspace-write" &&
+              !j.worktreePath
+          )
+      );
+      if (scope !== "session") {
+        const wsCanonical = canonicalizePath(workspaceRoot);
+        jobs = normalizedWsJobs
+          .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
+          .map((j) =>
+            enrichJobRecord(
+              { ...j, workspaceRoot: j.workspaceRoot || workspaceRoot },
+              {
+                nowMs,
+                sessionTitles,
+                conversationId,
+                primaryWorkspaceRoot: workspaceRoot,
+                primaryCanonical: wsCanonical,
+                expandedJobIds,
+                slimCollapsed
+              }
+            )
+          );
+      }
+    }
+
+    const statusVersion = computeStatusVersion({
+      uiRevision,
+      scope,
+      conversationId,
+      workspaceRoot,
+      expandedKey,
+      defaults,
+      available,
+      version: probeCache.version,
+      auth,
+      quota: probeCache.rateLimits,
+      config,
+      workingTree,
+      projects,
+      conversationActiveCount,
+      sameWorkspaceActiveCount,
+      otherConversationWriteConflict,
+      conversationJobs,
+      jobs
+    });
+
+    if (sinceVersion && !forceRefresh && sinceVersion === statusVersion) {
+      return { unchanged: true, statusVersion, uiRevision };
+    }
+
+    return {
       serverVersion: CONSOLE_API_VERSION,
-      uiRevision: getUiRevision(),
+      uiRevision,
+      statusVersion,
       now: Math.floor(nowMs / 1000),
       defaults,
       projects,
@@ -396,58 +643,13 @@ export function createConsoleApi(options = {}) {
       auth,
       quota: probeCache.rateLimits,
       conversationJobs,
-      conversationActiveCount
-    };
-
-    if (!workspaceRoot) {
-      return {
-        ...basePayload,
-        workspaceRoot: null,
-        workspaceName: null,
-        config: null,
-        workingTree: { isGit: false, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] },
-        jobs: [],
-        activeCount: conversationActiveCount,
-        sameWorkspaceActiveCount: 0,
-        otherConversationWriteConflict: false
-      };
-    }
-
-    const wsState = loadState(workspaceRoot);
-    const config = wsState.config;
-    const workingTree = getWorkingTreeForStatus(workspaceRoot, { fast, forceRefresh });
-    const jobs = wsState.jobs
-      .map((j) => normalizePersistedJob(j))
-      .sort((a, b) => String(b.updatedAt ?? b.startedAt ?? "").localeCompare(String(a.updatedAt ?? a.startedAt ?? "")))
-      .map((j) =>
-        enrichJobRecord(
-          { ...j, workspaceRoot: j.workspaceRoot || workspaceRoot },
-          { nowMs, sessionTitles, conversationId, primaryWorkspaceRoot: workspaceRoot, expandedJobIds }
-        )
-      );
-
-    const activeJobs = jobs.filter((j) => j.status === "running" || j.status === "awaiting_input");
-    const sameWorkspaceActiveCount = activeJobs.length;
-    const otherConversationWriteConflict = Boolean(
-      conversationId &&
-        activeJobs.some(
-          (j) =>
-            j.conversationId &&
-            j.conversationId !== conversationId &&
-            j.kind === "task" &&
-            j.mode === "workspace-write" &&
-            !j.worktreePath
-        )
-    );
-
-    return {
-      ...basePayload,
-      workspaceRoot,
-      workspaceName: path.basename(workspaceRoot) || workspaceRoot,
+      conversationActiveCount,
+      workspaceRoot: workspaceRoot || null,
+      workspaceName: workspaceRoot ? (path.basename(workspaceRoot) || workspaceRoot) : null,
       config,
       workingTree,
       jobs,
-      activeCount: conversationId ? conversationActiveCount : sameWorkspaceActiveCount,
+      activeCount: workspaceRoot && !conversationId ? sameWorkspaceActiveCount : conversationActiveCount,
       sameWorkspaceActiveCount,
       otherConversationWriteConflict
     };

@@ -553,12 +553,41 @@ function recordItem(state, item, lifecycle, threadId = null) {
   }
 
   if (item.type === "collabAgentToolCall") {
-    if (!threadId || threadId === state.threadId || threadId === state.rootThreadId) {
+    if (isPrimaryThread(state, threadId)) {
       if (lifecycle === "started" || item.status === "inProgress") {
         state.pendingCollaborations.add(item.id);
       } else if (lifecycle === "completed") {
         state.pendingCollaborations.delete(item.id);
         scheduleInferredCompletion(state);
+      }
+      const receivers = item.receiverThreadIds ?? [];
+      if (receivers.length === 1) {
+        const subKey = `sub:${receivers[0]}`;
+        const existing = state.streamItems.find((it) => it.id === subKey);
+        const labeled = state.threadLabels.get(receivers[0]) || "";
+        const targetText =
+          labeled || (existing?.text && existing.text !== receivers[0] ? existing.text : receivers[0]);
+        const failed = item.status === "failed";
+        const isTerminalTool = item.tool === "close_agent" || item.tool === "wait";
+        const st = failed
+          ? "failed"
+          : lifecycle === "completed" && isTerminalTool
+            ? "completed"
+            : existing?.status === "completed"
+              ? "completed"
+              : "running";
+        upsertStreamItem(state, subKey, "subagent", { label: "子代理", text: targetText, status: st });
+      } else if (receivers.length === 0 || item.tool === "spawn_agent") {
+        const targetText =
+          receivers.length > 0
+            ? receivers.map((id) => labelForThread(state, id) ?? id).join(", ")
+            : String(item.tool ?? "subagent");
+        const st = lifecycle === "completed" ? (item.status === "failed" ? "failed" : "completed") : "running";
+        upsertStreamItem(state, item.id || `sub_${state.streamItems.length + 1}`, "subagent", {
+          label: "子代理",
+          text: targetText,
+          status: st
+        });
       }
     }
     for (const receiverThreadId of item.receiverThreadIds ?? []) {
@@ -569,18 +598,28 @@ function recordItem(state, item, lifecycle, threadId = null) {
 
   if (item.type === "subAgentActivity") {
     const subThreadId = item.agentThreadId ?? item.subAgentThreadId ?? null;
+    const cleanPath = item.agentPath ? String(item.agentPath).replace(/^\/root\//, "") : null;
     if (subThreadId) {
       registerThread(state, subThreadId, {
         threadName: item.name ?? null,
-        agentNickname: item.agentNickname ?? null,
+        agentNickname: item.agentNickname ?? cleanPath,
         agentRole: item.agentRole ?? null
       });
     }
     if (isPrimaryThread(state, threadId)) {
-      const id = item.id || `sub_${subThreadId || state.streamItems.length + 1}`;
-      const targetLabel = item.agentPath || item.agentNickname || item.agentRole || item.name || subThreadId || "subagent";
-      const st = item.kind === "completed" || lifecycle === "completed" ? "completed" : "running";
-      upsertStreamItem(state, id, "subagent", { label: "子代理", text: String(targetLabel), status: st });
+      const id = subThreadId ? `sub:${subThreadId}` : (item.id || `sub_${state.streamItems.length + 1}`);
+      const targetLabel = cleanPath || item.agentNickname || item.agentRole || item.name || subThreadId || "subagent";
+      const st =
+        item.kind === "completed"
+          ? "completed"
+          : item.kind === "failed"
+            ? "failed"
+            : item.kind
+              ? "running"
+              : lifecycle === "completed"
+                ? "completed"
+                : "running";
+      upsertStreamItem(state, id, "subagent", { label: "子代理", text: targetLabel, status: st });
     }
     return;
   }
@@ -866,6 +905,11 @@ export function applyTurnNotification(state, message) {
         break;
       }
       state.error = errorObj;
+      upsertStreamItem(state, `err_${Date.now()}`, "error", {
+        label: "错误",
+        text: errorSummary,
+        status: "failed"
+      });
       emitProgress(state, `Codex error: ${errorSummary}`, "failed", {
         type: "error",
         summary: errorSummary,

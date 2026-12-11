@@ -328,14 +328,20 @@ export function readCodexSessionTitles(codexConfigPath = undefined) {
   );
 }
 
-const rolloutPathCache = new Map(); // `${sessionsDir}:${threadId}` -> filePath | null
-const rolloutStreamCache = new Map(); // `${filePath}:${turnId}` -> { mtimeMs, size, items }
+const ROLLOUT_MISS_TTL_MS = 10_000;
+const rolloutPathCache = new Map(); // `${sessionsDir}:${threadId}` -> { path: string | null, checkedAt: number }
+const rolloutFileCache = new Map(); // filePath -> { ino, mtimeMs, size, offset, byTurn, lastTurnKey }
 
 function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
   const cacheKey = `${sessionsDir}:${threadId}`;
   const cached = rolloutPathCache.get(cacheKey);
-  if (cached && fs.existsSync(cached)) {
-    return cached;
+  if (cached) {
+    if (cached.path && fs.existsSync(cached.path)) {
+      return cached.path;
+    }
+    if (!cached.path && Date.now() - cached.checkedAt < ROLLOUT_MISS_TTL_MS) {
+      return null;
+    }
   }
   const suffix = `-${threadId}.jsonl`;
   const candidateDirs = [];
@@ -354,7 +360,7 @@ function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
         if (name.endsWith(suffix)) {
           const full = path.join(dir, name);
           if (rolloutPathCache.size > 300) rolloutPathCache.clear();
-          rolloutPathCache.set(cacheKey, full);
+          rolloutPathCache.set(cacheKey, { path: full, checkedAt: Date.now() });
           return full;
         }
       }
@@ -362,6 +368,8 @@ function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
       // Directory for that date does not exist.
     }
   }
+  if (rolloutPathCache.size > 300) rolloutPathCache.clear();
+  rolloutPathCache.set(cacheKey, { path: null, checkedAt: Date.now() });
   return null;
 }
 
@@ -424,15 +432,16 @@ function parseRolloutItemCompleted(item) {
     };
   }
   if (type === "SubAgentActivity" || type === "subAgentActivity") {
-    const labelTarget = item.agent_path || item.agentPath || item.agent_nickname || item.agentNickname || item.agent_thread_id || item.agentThreadId || "";
-    if (!labelTarget) return null;
+    const subThreadId = item.agent_thread_id || item.agentThreadId || null;
+    const rawTarget = item.agent_path || item.agentPath || item.agent_nickname || item.agentNickname || subThreadId || "";
+    if (!rawTarget) return null;
     return {
-      id,
+      id: subThreadId ? `sub:${subThreadId}` : id,
       kind: "subagent",
       phase: null,
       label: "子代理",
-      text: String(labelTarget),
-      status: item.kind === "completed" ? "completed" : "running"
+      text: String(rawTarget).replace(/^\/root\//, ""),
+      status: item.kind === "completed" ? "completed" : (item.kind === "failed" ? "failed" : "running")
     };
   }
   if (type === "WebSearch" || type === "webSearch") {
@@ -455,6 +464,98 @@ function parseRolloutItemCompleted(item) {
   return null;
 }
 
+function ingestRolloutRecord(state, obj) {
+  if (obj?.type !== "event_msg" || !obj.payload) return;
+  if (obj.payload.type === "task_started") {
+    const tid = obj.payload.turn_attribution?.turn_id || obj.payload.turn_id;
+    if (tid) state.lastTurnKey = tid;
+    return;
+  }
+  if (obj.payload.type !== "item_completed") return;
+  const itemTurnId = obj.payload.turn_id || state.lastTurnKey;
+  const parsed = parseRolloutItemCompleted(obj.payload.item);
+  if (!parsed) return;
+  if (!state.byTurn.has(itemTurnId)) state.byTurn.set(itemTurnId, []);
+  const arr = state.byTurn.get(itemTurnId);
+  const existingIdx = parsed.id ? arr.findIndex((x) => x.id && x.id === parsed.id) : -1;
+  if (existingIdx !== -1) {
+    arr[existingIdx] = parsed;
+  } else {
+    arr.push(parsed);
+  }
+}
+
+function ingestRolloutLines(state, chunkText) {
+  for (const line of chunkText.split(/\r?\n/)) {
+    if (!line || (!line.includes("item_completed") && !line.includes("task_started"))) continue;
+    try {
+      ingestRolloutRecord(state, JSON.parse(line));
+    } catch {
+      // Skip malformed JSONL line.
+    }
+  }
+}
+
+function loadRolloutFileIncremental(rolloutPath) {
+  const stat = fs.statSync(rolloutPath);
+  let state = rolloutFileCache.get(rolloutPath);
+  if (state && state.ino === stat.ino && state.mtimeMs === stat.mtimeMs && state.size === stat.size) {
+    return state;
+  }
+  if (!state || state.ino !== stat.ino || stat.size < state.offset) {
+    state = {
+      ino: stat.ino,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      offset: 0,
+      byTurn: new Map(),
+      lastTurnKey: "__default__"
+    };
+  }
+  const toRead = stat.size - state.offset;
+  if (toRead > 0) {
+    const fd = fs.openSync(rolloutPath, "r");
+    try {
+      const buf = Buffer.allocUnsafe(toRead);
+      let bytesReadTotal = 0;
+      while (bytesReadTotal < toRead) {
+        const n = fs.readSync(fd, buf, bytesReadTotal, toRead - bytesReadTotal, state.offset + bytesReadTotal);
+        if (n <= 0) break;
+        bytesReadTotal += n;
+      }
+      const slice = buf.subarray(0, bytesReadTotal);
+      const lastNl = slice.lastIndexOf(0x0a);
+      if (lastNl !== -1) {
+        const completeBytes = lastNl + 1;
+        state.offset += completeBytes;
+        ingestRolloutLines(state, slice.subarray(0, completeBytes).toString("utf8"));
+      }
+      const tailStart = lastNl + 1;
+      if (tailStart < bytesReadTotal) {
+        // Handle files whose final JSONL line lacks a trailing newline without splitting in-flight writes.
+        const tailText = slice.subarray(tailStart).toString("utf8").trim();
+        if (tailText.startsWith("{") && tailText.endsWith("}")) {
+          try {
+            const obj = JSON.parse(tailText);
+            ingestRolloutRecord(state, obj);
+            state.offset += bytesReadTotal - tailStart;
+          } catch {
+            // Leave offset before incomplete line so next append reads it cleanly with valid UTF-8.
+          }
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  state.ino = stat.ino;
+  state.mtimeMs = stat.mtimeMs;
+  state.size = stat.size;
+  if (rolloutFileCache.size > 60) rolloutFileCache.clear();
+  rolloutFileCache.set(rolloutPath, state);
+  return state;
+}
+
 export function readCodexRolloutStreamItems(
   threadId,
   { turnId = null, startedAt = null, codexConfigPath = undefined, isActive = false, finalMessage = "", reviewText = "" } = {}
@@ -468,56 +569,11 @@ export function readCodexRolloutStreamItems(
     return [];
   }
   try {
-    const stat = fs.statSync(rolloutPath);
-    const cacheKey = `${rolloutPath}:${turnId || ""}:${isActive ? "1" : "0"}`;
-    const hit = rolloutStreamCache.get(cacheKey);
-    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-      return hit.items;
-    }
-
-    const raw = fs.readFileSync(rolloutPath, "utf8");
-    const lines = raw.split(/\r?\n/);
-    const byTurn = new Map();
-    let lastTurnKey = "__default__";
-
-    for (const line of lines) {
-      if (!line || (!line.includes("item_completed") && !line.includes("task_started"))) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (obj?.type !== "event_msg" || !obj.payload) continue;
-      if (obj.payload.type === "task_started") {
-        const tid = obj.payload.turn_attribution?.turn_id || obj.payload.turn_id;
-        if (tid) lastTurnKey = tid;
-        continue;
-      }
-      if (obj.payload.type !== "item_completed") continue;
-      const itemTurnId = obj.payload.turn_id || lastTurnKey;
-      if (turnId && itemTurnId !== turnId) continue;
-      const parsed = parseRolloutItemCompleted(obj.payload.item);
-      if (!parsed) continue;
-      if (!byTurn.has(itemTurnId)) byTurn.set(itemTurnId, []);
-      const arr = byTurn.get(itemTurnId);
-      // Merge subagent updates sharing the same agent path/id without duplicating spam.
-      const existingIdx = parsed.id ? arr.findIndex((x) => x.id && x.id === parsed.id) : -1;
-      if (existingIdx !== -1) {
-        arr[existingIdx] = parsed;
-      } else {
-        arr.push(parsed);
-      }
-    }
-
+    const state = loadRolloutFileIncremental(rolloutPath);
     const chosen = turnId
-      ? (byTurn.get(turnId) ?? [])
-      : (byTurn.get(lastTurnKey) ?? [...byTurn.values()].pop() ?? []);
-    const items = serializeStreamItems(chosen, { finalMessage, reviewText, isActive });
-
-    if (rolloutStreamCache.size > 120) rolloutStreamCache.clear();
-    rolloutStreamCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, items });
-    return items;
+      ? (state.byTurn.get(turnId) ?? [])
+      : (state.byTurn.get(state.lastTurnKey) ?? [...state.byTurn.values()].pop() ?? []);
+    return serializeStreamItems(chosen, { finalMessage, reviewText, isActive });
   } catch {
     return [];
   }

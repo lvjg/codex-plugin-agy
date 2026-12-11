@@ -14,19 +14,19 @@ const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 10_000;
 const CORRUPT_LOCK_GRACE_MS = 2_000;
 const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
-const PARSED_STATE_CACHE = new Map(); // stateFile -> { mtimeMs, size, parsed }
+const PARSED_STATE_CACHE = new Map(); // stateFile -> { ino, mtimeMs, size, parsed }
 
 function readCachedStateJson(stateFile) {
   const stat = fs.statSync(stateFile);
   const hit = PARSED_STATE_CACHE.get(stateFile);
-  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+  if (hit && hit.ino === stat.ino && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
     return { parsed: hit.parsed, stat };
   }
   const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
   if (PARSED_STATE_CACHE.size > 200) {
     PARSED_STATE_CACHE.clear();
   }
-  PARSED_STATE_CACHE.set(stateFile, { mtimeMs: stat.mtimeMs, size: stat.size, parsed });
+  PARSED_STATE_CACHE.set(stateFile, { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, parsed });
   return { parsed, stat };
 }
 
@@ -252,21 +252,38 @@ export function loadState(cwd) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new SyntaxError("State JSON root must be an object.");
     }
-    return {
-      ...defaultState(),
-      ...parsed,
-      config: {
-        ...defaultState().config,
-        ...(parsed.config ?? {})
-      },
-      lastReviewedDiffHash:
-        parsed.lastReviewedDiffHash && typeof parsed.lastReviewedDiffHash === "object"
-          ? parsed.lastReviewedDiffHash
-          : {},
-      jobs: Array.isArray(parsed.jobs) ? parsed.jobs : []
-    };
+    return normalizeLoadedState(parsed);
   } catch (err) {
     backupCorruptStateFile(stateFile, err);
+    return defaultState();
+  }
+}
+
+function normalizeLoadedState(parsed) {
+  return {
+    ...defaultState(),
+    ...parsed,
+    config: {
+      ...defaultState().config,
+      ...(parsed.config ?? {})
+    },
+    lastReviewedDiffHash:
+      parsed.lastReviewedDiffHash && typeof parsed.lastReviewedDiffHash === "object"
+        ? parsed.lastReviewedDiffHash
+        : {},
+    jobs: Array.isArray(parsed.jobs) ? parsed.jobs : []
+  };
+}
+
+export function loadStateReadOnly(cwd) {
+  const stateFile = resolveStateFile(cwd);
+  try {
+    const { parsed } = readCachedStateJson(stateFile);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return defaultState();
+    }
+    return normalizeLoadedState(parsed);
+  } catch {
     return defaultState();
   }
 }

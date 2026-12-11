@@ -16,6 +16,7 @@
     settingsConfigByWs: new Map(),
     statusCacheByWs: new Map(),
     pollSeq: 0,
+    lastStatusVersion: "",
     settingsOpen: false,
     versionDismissed: false,
     initialUiRevision: "",
@@ -29,6 +30,7 @@
     expandedJobs: new Set(),
     expandedDiffFiles: new Set(),
     jobsRenderSig: "",
+    renderDeferred: false,
     steerDrafts: new Map(),
     answerDrafts: new Map(),
     inlineComposer: null, // { jobId, threadId, workspaceRoot, mode: "resume"|"fork"|"retry", draft }
@@ -672,7 +674,7 @@
   async function loadSettingsWorkspaceConfig(ws) {
     if (!ws) return;
     try {
-      const qs = ["workspace=" + encodeURIComponent(ws), "fast=1"];
+      const qs = ["workspace=" + encodeURIComponent(ws), "scope=session", "fast=1"];
       if (state.hostWorkspace) qs.push("hostWorkspace=" + encodeURIComponent(state.hostWorkspace));
       const r = await apiFetch("/api/status?" + qs.join("&"));
       const d = await r.json();
@@ -829,6 +831,7 @@
             || "";
         }
         resetDiffState();
+        state.lastStatusVersion = "";
         state.inlineComposer = null;
         state.renameTarget = null;
         pollNow(true, { fast: true });
@@ -841,6 +844,7 @@
     state.viewScope = "project";
     state.browseWorkspace = nextPath || "";
     state.settingsWorkspace = nextPath || "";
+    state.lastStatusVersion = "";
     resetDiffState(true);
     state.inlineComposer = null;
     state.renameTarget = null;
@@ -1263,7 +1267,9 @@
 
       if (job.error) inner += `<div class="error-box">${ICONS.alert}<span>${esc(job.error)}</span></div>`;
 
-      inner += renderCodexStream(job, { isLive: false });
+      inner += job.detailOmitted
+        ? '<div class="stream-waiting"><span class="stream-waiting-dots"><span></span><span></span><span></span></span><span>正在加载完整输出…</span></div>'
+        : renderCodexStream(job, { isLive: false });
 
       if (job.worktreeExists) {
         const confirming = state.confirmCleanupJobId === job.jobId;
@@ -1374,9 +1380,9 @@
     );
   }
 
-  function buildJobsRenderSig(pool, data, isSessionMode, trackedCount) {
+  function buildJobsRenderSig(visibleJobs, data, isSessionMode, trackedCount) {
     const wt = data.workingTree || {};
-    const jobParts = pool.slice(0, 20).map((j) => {
+    const jobParts = visibleJobs.map((j) => {
       const streamSig = Array.isArray(j.streamItems)
         ? j.streamItems.map((it) => `${it.id || ""}:${it.kind}:${it.status}:${it.exitCode ?? ""}:${(it.text || "").length}:${(it.text || "").slice(-24)}`).join(",")
         : "";
@@ -1387,7 +1393,7 @@
         j.jobId, j.status, j.threadName || "", j.title || "", j.lastEvent || "",
         j.updatedAt || "", j.tokenUsage?.totalTokens || 0, j.worktreeExists ? 1 : 0,
         j.pendingRequest?.requestId || "", (j.finalMessage || "").length, (j.reviewText || "").length,
-        j.structuredReview?.findings?.length ?? -1, streamSig, recentSig,
+        j.structuredReview?.findings?.length ?? -1, j.detailOmitted ? 1 : 0, streamSig, recentSig,
         state.expandedJobs.has(j.jobId) ? 1 : 0
       ].join("|");
     });
@@ -1404,7 +1410,11 @@
   function renderJobs(data, { forceRender = false } = {}) {
     const container = $("jobsList");
     const focusSnapshot = captureActiveInputState();
-    if (!forceRender && (focusSnapshot || hasSelectionInside(container))) return;
+    if (!forceRender && (focusSnapshot || hasSelectionInside(container))) {
+      state.renderDeferred = true;
+      return;
+    }
+    state.renderDeferred = false;
 
     const pool = getPrimaryJobPool(data);
     const repoPathsByName = new Map();
@@ -1421,7 +1431,8 @@
     const trackedWithJobs = projects.filter((p) => (p.jobCount || 0) > 0);
     const isSessionMode = state.viewScope === "session" && Boolean(syncConversationId());
 
-    const renderSig = buildJobsRenderSig(pool, data, isSessionMode, trackedWithJobs.length);
+    const visibleJobs = [...liveJobs, ...historyJobs.slice(0, 20)];
+    const renderSig = buildJobsRenderSig(visibleJobs, data, isSessionMode, trackedWithJobs.length);
     if (!forceRender && state.jobsRenderSig === renderSig) return;
     state.jobsRenderSig = renderSig;
 
@@ -1518,10 +1529,11 @@
         const jobId = btn.getAttribute("data-toggle-job");
         if (!jobId) return;
         const opening = !state.expandedJobs.has(jobId);
+        state.lastStatusVersion = "";
         opening ? state.expandedJobs.add(jobId) : state.expandedJobs.delete(jobId);
         rerenderJobs();
         const job = byId.get(jobId);
-        if (opening && job && job.threadId && (!Array.isArray(job.streamItems) || job.streamItems.length === 0)) {
+        if (opening && job && (job.detailOmitted || (job.threadId && (!Array.isArray(job.streamItems) || job.streamItems.length === 0)))) {
           pollNow(true, { fast: true });
         }
       };
@@ -1891,14 +1903,19 @@
     const seq = ++state.pollSeq;
     const prevConv = state.conversationId;
     const convId = syncConversationId();
+    if (prevConv !== convId) state.lastStatusVersion = "";
     if (!prevConv && convId && !state.userPickedScope) state.viewScope = "session";
     if (!convId && state.viewScope === "session") state.viewScope = "project";
+    const pollScope = state.viewScope === "project" ? "project" : "session";
     const ws = getTargetWorkspaceForPoll();
-    const qs = [];
+    const qs = ["scope=" + pollScope];
     if (ws) qs.push("workspace=" + encodeURIComponent(ws));
     if (state.hostWorkspace) qs.push("hostWorkspace=" + encodeURIComponent(state.hostWorkspace));
     if (convId) qs.push("conversationId=" + encodeURIComponent(convId));
     if (state.expandedJobs.size > 0) qs.push("expand=" + encodeURIComponent([...state.expandedJobs].slice(0, 10).join(",")));
+    if (!forceRender && !refresh && state.lastStatusVersion) {
+      qs.push("sinceVersion=" + encodeURIComponent(state.lastStatusVersion));
+    }
     if (fast) qs.push("fast=1");
     if (refresh) qs.push("refresh=1");
     try {
@@ -1909,27 +1926,39 @@
         if (!state.initialUiRevision) state.initialUiRevision = data.uiRevision;
         else if (data.uiRevision !== state.initialUiRevision) state.uiStale = true;
       }
+      if (data.unchanged) {
+        if (state.uiStale) renderVersionBanner(state.lastStatus || data);
+        if (state.renderDeferred && state.lastStatus) renderJobs(state.lastStatus);
+        const prev = state.lastStatus;
+        const anyActive = Boolean(prev && ((prev.conversationActiveCount || 0) > 0 || (prev.sameWorkspaceActiveCount || 0) > 0));
+        schedulePoll(prev?.workingTree?.pending ? 450 : (anyActive ? 900 : 8000));
+        return;
+      }
+      state.lastStatusVersion = typeof data.statusVersion === "string" ? data.statusVersion : "";
       state.lastStatus = data;
       // Standalone browser fallback (no host conversationId): auto-pick first tracked project with history.
       if (!convId && state.viewScope === "project" && !state.browseWorkspace && Array.isArray(data.projects) && data.projects.length > 0) {
         const first = data.projects.find((p) => (p.jobCount || 0) > 0) || data.projects[0];
         if (first?.path) {
           state.browseWorkspace = first.path;
+          state.lastStatusVersion = "";
           pollNow(true, { fast: true });
           return;
         }
       }
       if (data.workspaceRoot) {
         if (data.config) state.settingsConfigByWs.set(data.workspaceRoot, data.config);
-        state.statusCacheByWs.set(data.workspaceRoot, {
-          workspaceRoot: data.workspaceRoot,
-          workspaceName: data.workspaceName,
-          config: data.config,
-          workingTree: data.workingTree,
-          jobs: data.jobs,
-          sameWorkspaceActiveCount: data.sameWorkspaceActiveCount,
-          otherConversationWriteConflict: data.otherConversationWriteConflict
-        });
+        if (pollScope === "project") {
+          state.statusCacheByWs.set(data.workspaceRoot, {
+            workspaceRoot: data.workspaceRoot,
+            workspaceName: data.workspaceName,
+            config: data.config,
+            workingTree: data.workingTree,
+            jobs: data.jobs,
+            sameWorkspaceActiveCount: data.sameWorkspaceActiveCount,
+            otherConversationWriteConflict: data.otherConversationWriteConflict
+          });
+        }
       }
 
       renderQuota(data.quota);
@@ -2043,6 +2072,7 @@
       const next = Array.isArray(uris) && uris.length > 0 ? uris[0] : "";
       if (next === state.hostWorkspace) return;
       state.hostWorkspace = next;
+      state.lastStatusVersion = "";
       if (!state.settingsWorkspace || state.viewScope === "session") {
         state.settingsWorkspace = next;
       }
