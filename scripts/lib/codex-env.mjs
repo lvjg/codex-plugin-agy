@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -329,25 +330,107 @@ export function readCodexSessionTitles(codexConfigPath = undefined) {
 }
 
 const ROLLOUT_MISS_TTL_MS = 10_000;
-const rolloutPathCache = new Map(); // `${sessionsDir}:${threadId}` -> { path: string | null, checkedAt: number }
+const rolloutPathCache = new Map(); // `${codexHome}:${threadId}` -> { path: string | null, checkedAt: number }
 const rolloutFileCache = new Map(); // filePath -> { ino, mtimeMs, size, offset, byTurn, lastTurnKey }
+const sqliteHistoryCache = new Map(); // `${dbPath}:${threadId}:${turnId || "*"}` -> { stamp, items }
+let cachedDatabaseSync = undefined; // undefined = not tried, null = unavailable
 
-function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
-  const cacheKey = `${sessionsDir}:${threadId}`;
+function getNodeSqliteDatabaseSync() {
+  if (cachedDatabaseSync !== undefined) {
+    return cachedDatabaseSync;
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    cachedDatabaseSync = req("node:sqlite")?.DatabaseSync ?? null;
+  } catch {
+    cachedDatabaseSync = null;
+  }
+  return cachedDatabaseSync;
+}
+
+function statSqliteStamp(dbPath) {
+  try {
+    const dbStat = fs.statSync(dbPath);
+    let walKey = "";
+    try {
+      const walStat = fs.statSync(`${dbPath}-wal`);
+      walKey = `${walStat.mtimeMs}:${walStat.size}`;
+    } catch {
+      // No active WAL file.
+    }
+    return `${dbStat.ino}:${dbStat.mtimeMs}:${dbStat.size}:${walKey}`;
+  } catch {
+    return "";
+  }
+}
+
+function lookupRolloutPathInStateSqlite(codexHome, threadId) {
+  const stateDbPath = path.join(codexHome, "state_5.sqlite");
+  if (!fs.existsSync(stateDbPath)) {
+    return null;
+  }
+  const DatabaseSync = getNodeSqliteDatabaseSync();
+  if (!DatabaseSync) {
+    return null;
+  }
+  let db = null;
+  try {
+    db = new DatabaseSync(stateDbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 200");
+    const row = db.prepare("SELECT rollout_path FROM threads WHERE id = ?").get(threadId);
+    const candidate = typeof row?.rollout_path === "string" ? row.rollout_path.trim() : "";
+    return candidate && fs.existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+function statDirMtime(dirPath) {
+  try {
+    return fs.statSync(dirPath).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
+function findRolloutPathForThread(codexHome, threadId, startedAt, { allowSqlite = true } = {}) {
+  const sessionsDir = path.join(codexHome, "sessions");
+  const baseMs = startedAt ? Date.parse(startedAt) : Date.now();
+  const anchorMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const anchorDate = new Date(anchorMs);
+  const anchorDir = path.join(
+    sessionsDir,
+    String(anchorDate.getFullYear()),
+    String(anchorDate.getMonth() + 1).padStart(2, "0"),
+    String(anchorDate.getDate()).padStart(2, "0")
+  );
+
+  const cacheKey = `${codexHome}:${threadId}`;
   const cached = rolloutPathCache.get(cacheKey);
   if (cached) {
     if (cached.path && fs.existsSync(cached.path)) {
       return cached.path;
     }
-    if (!cached.path && Date.now() - cached.checkedAt < ROLLOUT_MISS_TTL_MS) {
+    if (
+      !cached.path &&
+      Date.now() - cached.checkedAt < ROLLOUT_MISS_TTL_MS &&
+      statDirMtime(anchorDir) === cached.anchorDirMtime &&
+      (!allowSqlite || cached.checkedSqlite)
+    ) {
       return null;
     }
   }
   const suffix = `-${threadId}.jsonl`;
-  const candidateDirs = [];
-  const baseMs = startedAt ? Date.parse(startedAt) : Date.now();
-  const anchorMs = Number.isFinite(baseMs) ? baseMs : Date.now();
-  for (const offsetDays of [0, -1, 1]) {
+  const candidateDirs = [anchorDir];
+  for (const offsetDays of [-1, 1]) {
     const d = new Date(anchorMs + offsetDays * 86_400_000);
     const yyyy = String(d.getFullYear());
     const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -360,7 +443,7 @@ function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
         if (name.endsWith(suffix)) {
           const full = path.join(dir, name);
           if (rolloutPathCache.size > 300) rolloutPathCache.clear();
-          rolloutPathCache.set(cacheKey, { path: full, checkedAt: Date.now() });
+          rolloutPathCache.set(cacheKey, { path: full, checkedAt: Date.now(), anchorDirMtime: statDirMtime(anchorDir), checkedSqlite: allowSqlite });
           return full;
         }
       }
@@ -368,9 +451,15 @@ function findRolloutPathForThread(sessionsDir, threadId, startedAt) {
       // Directory for that date does not exist.
     }
   }
+  const fromSqlite = allowSqlite ? lookupRolloutPathInStateSqlite(codexHome, threadId) : null;
   if (rolloutPathCache.size > 300) rolloutPathCache.clear();
-  rolloutPathCache.set(cacheKey, { path: null, checkedAt: Date.now() });
-  return null;
+  rolloutPathCache.set(cacheKey, {
+    path: fromSqlite,
+    checkedAt: Date.now(),
+    anchorDirMtime: statDirMtime(anchorDir),
+    checkedSqlite: allowSqlite
+  });
+  return fromSqlite;
 }
 
 function parseRolloutItemCompleted(item) {
@@ -556,6 +645,89 @@ function loadRolloutFileIncremental(rolloutPath) {
   return state;
 }
 
+function readCodexSqliteHistoryItems(codexHome, threadId, turnId = null) {
+  const dbPath = path.join(codexHome, "thread_history_1.sqlite");
+  const stamp = statSqliteStamp(dbPath);
+  if (!stamp) {
+    return [];
+  }
+  const cacheKey = `${dbPath}:${threadId}:${turnId || "*"}`;
+  const cached = sqliteHistoryCache.get(cacheKey);
+  if (cached && cached.stamp === stamp) {
+    return cached.items;
+  }
+  const DatabaseSync = getNodeSqliteDatabaseSync();
+  if (!DatabaseSync) {
+    return [];
+  }
+
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 200");
+    let rows = [];
+    if (turnId) {
+      rows = db
+        .prepare("SELECT item_json FROM thread_items WHERE thread_id = ? AND turn_id = ? ORDER BY rollout_ordinal ASC")
+        .all(threadId, turnId);
+    }
+    if (rows.length === 0) {
+      const latestTurn = db
+        .prepare("SELECT turn_id FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT 1")
+        .get(threadId);
+      if (latestTurn?.turn_id) {
+        rows = db
+          .prepare("SELECT item_json FROM thread_items WHERE thread_id = ? AND turn_id = ? ORDER BY rollout_ordinal ASC")
+          .all(threadId, latestTurn.turn_id);
+      } else {
+        rows = db
+          .prepare("SELECT item_json FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal ASC")
+          .all(threadId);
+      }
+    }
+    const parsedItems = [];
+    for (const row of rows) {
+      if (!row?.item_json) continue;
+      let item;
+      try {
+        item = JSON.parse(row.item_json);
+      } catch {
+        continue;
+      }
+      const parsed = parseRolloutItemCompleted(item);
+      if (!parsed) continue;
+      const existingIdx = parsed.id ? parsedItems.findIndex((x) => x.id && x.id === parsed.id) : -1;
+      if (existingIdx !== -1) {
+        parsedItems[existingIdx] = parsed;
+      } else {
+        parsedItems.push(parsed);
+      }
+    }
+    if (sqliteHistoryCache.size > 60) sqliteHistoryCache.clear();
+    sqliteHistoryCache.set(cacheKey, { stamp, items: parsedItems });
+    return parsedItems;
+  } catch {
+    return [];
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+export function hasNativeCodexHistory(threadId, { startedAt = null, codexConfigPath = undefined } = {}) {
+  if (!threadId || typeof threadId !== "string") {
+    return false;
+  }
+  const codexHome = resolveCodexHomeDir(codexConfigPath);
+  // Pure-FS check (never loads node:sqlite on the MCP write path): newly completed real Codex turns always write a rollout JSONL.
+  return Boolean(findRolloutPathForThread(codexHome, threadId, startedAt, { allowSqlite: false }));
+}
+
 export function readCodexRolloutStreamItems(
   threadId,
   { turnId = null, startedAt = null, codexConfigPath = undefined, isActive = false, finalMessage = "", reviewText = "" } = {}
@@ -563,20 +735,26 @@ export function readCodexRolloutStreamItems(
   if (!threadId || typeof threadId !== "string") {
     return [];
   }
-  const sessionsDir = path.join(resolveCodexHomeDir(codexConfigPath), "sessions");
-  const rolloutPath = findRolloutPathForThread(sessionsDir, threadId, startedAt);
-  if (!rolloutPath) {
-    return [];
+  const codexHome = resolveCodexHomeDir(codexConfigPath);
+  const rolloutPath = findRolloutPathForThread(codexHome, threadId, startedAt);
+  if (rolloutPath) {
+    try {
+      const state = loadRolloutFileIncremental(rolloutPath);
+      const chosen = turnId
+        ? (state.byTurn.get(turnId) ?? [])
+        : (state.byTurn.get(state.lastTurnKey) ?? [...state.byTurn.values()].pop() ?? []);
+      if (chosen.length > 0) {
+        return serializeStreamItems(chosen, { finalMessage, reviewText, isActive });
+      }
+    } catch {
+      // Fall through to Codex native SQLite history.
+    }
   }
-  try {
-    const state = loadRolloutFileIncremental(rolloutPath);
-    const chosen = turnId
-      ? (state.byTurn.get(turnId) ?? [])
-      : (state.byTurn.get(state.lastTurnKey) ?? [...state.byTurn.values()].pop() ?? []);
-    return serializeStreamItems(chosen, { finalMessage, reviewText, isActive });
-  } catch {
-    return [];
+  const fromSqlite = readCodexSqliteHistoryItems(codexHome, threadId, turnId);
+  if (fromSqlite.length > 0) {
+    return serializeStreamItems(fromSqlite, { finalMessage, reviewText, isActive });
   }
+  return [];
 }
 
 export function normalizeModelList(response) {

@@ -28,6 +28,7 @@
     diffWorkspace: "",
     diffLoadedForWs: "",
     expandedJobs: new Set(),
+    expandedTraceGroups: new Set(),
     expandedDiffFiles: new Set(),
     jobsRenderSig: "",
     renderDeferred: false,
@@ -1027,6 +1028,54 @@
     </div>`;
   }
 
+  function summarizeTraceGroup(traceItems, isLive) {
+    let cmds = 0;
+    let fileChangeOps = 0;
+    const touchedFiles = new Set();
+    let subs = 0;
+    let tools = 0;
+    let failedCount = 0;
+    let runningItem = null;
+
+    for (const it of traceItems) {
+      const running = isLive && (it.status === "running" || it.status === "streaming");
+      const failed = it.status === "failed" || (typeof it.exitCode === "number" && it.exitCode !== 0);
+      if (running) runningItem = it;
+      if (failed) failedCount += 1;
+      if (it.kind === "command") cmds += 1;
+      else if (it.kind === "file_change") {
+        fileChangeOps += 1;
+        if (Array.isArray(it.files)) {
+          for (const f of it.files) if (f) touchedFiles.add(f);
+        }
+      } else if (it.kind === "subagent") subs += 1;
+      else tools += 1;
+    }
+
+    const parts = [];
+    if (cmds > 0) parts.push(traceItems.length === 1 ? "执行命令" : `${cmds} 条命令`);
+    if (fileChangeOps > 0) {
+      const nFiles = touchedFiles.size || fileChangeOps;
+      parts.push(`修改 ${nFiles} 个文件`);
+    }
+    if (subs > 0) parts.push(traceItems.length === 1 ? "子代理" : `${subs} 个子代理`);
+    if (tools > 0) parts.push(traceItems.length === 1 ? (traceItems[0].label || "工具调用") : `${tools} 次工具`);
+
+    const label = parts.join(" · ") || `${traceItems.length} 项工具调用`;
+    let preview = "";
+    const focusItem = runningItem || (traceItems.length === 1 ? traceItems[0] : null);
+    if (focusItem) {
+      if (focusItem.kind === "command") {
+        preview = cleanShellDisplay(focusItem.text);
+      } else if (focusItem.kind === "file_change" && Array.isArray(focusItem.files) && focusItem.files.length > 0) {
+        preview = focusItem.files.map(pathBasename).slice(0, 2).join(", ");
+      } else {
+        preview = String(focusItem.text || "").trim();
+      }
+    }
+    return { label, preview, runningItem, failedCount };
+  }
+
   function renderCodexStream(job, { isLive = false } = {}) {
     const rawStream = Array.isArray(job.streamItems)
       ? job.streamItems.filter((it) => it && ((typeof it.text === "string" && it.text.trim()) || (Array.isArray(it.files) && it.files.length > 0)))
@@ -1037,26 +1086,58 @@
     const hasStructuredReview = Boolean(!isLive && job.structuredReview && Array.isArray(job.structuredReview.findings));
     const isAdversarialJsonPayload = (txt) =>
       job.kind === "review" && job.mode === "adversarial" && txt.trim().startsWith("{");
-    const isTraceKind = (k) => k === "command" || k === "file_change" || k === "subagent" || k === "tool" || k === "steer" || k === "error";
+    const isToolTraceKind = (k) => k === "command" || k === "file_change" || k === "subagent" || k === "tool";
 
     const blocks = [];
-    let pendingTraceRows = [];
+    let pendingTraceItems = [];
+    let traceGroupIdx = 0;
     let hasLivePulse = false;
     let lastRenderedMsgText = "";
 
     const flushTraces = () => {
-      if (pendingTraceRows.length === 0) return;
-      blocks.push(`<div class="stream-trace-group">${pendingTraceRows.join("")}</div>`);
-      pendingTraceRows = [];
+      if (pendingTraceItems.length === 0) return;
+      const groupKey = `${job.jobId}:${traceGroupIdx++}`;
+      const isOpen = state.expandedTraceGroups.has(groupKey);
+      const { label, preview, runningItem, failedCount } = summarizeTraceGroup(pendingTraceItems, isLive);
+      const stateHtml = runningItem
+        ? '<span class="stream-trace-state"><span class="stream-trace-dot inline"></span></span>'
+        : failedCount > 0
+          ? `<span class="stream-trace-state fail">${failedCount} 失败</span>`
+          : `<span class="stream-trace-state ok">${ICONS.ok}</span>`;
+      const rowsHtml = pendingTraceItems.map((it) => renderTraceRow(it, isLive)).join("");
+      blocks.push(`<details class="stream-trace-group${runningItem ? " live" : ""}" data-trace-group="${esc(groupKey)}"${isOpen ? " open" : ""}>
+        <summary class="stream-trace-summary">
+          <span class="stream-trace-summary-l">
+            ${ICONS.rowChev}
+            <span class="stream-trace-summary-label">${esc(label)}</span>
+            ${preview ? `<span class="stream-trace-summary-preview" title="${esc(preview)}">${esc(preview)}</span>` : ""}
+          </span>
+          <span class="stream-trace-summary-r">${stateHtml}</span>
+        </summary>
+        <div class="stream-trace-body">${rowsHtml}</div>
+      </details>`);
+      pendingTraceItems = [];
     };
 
     for (const item of items) {
-      if (isTraceKind(item.kind)) {
+      if (isToolTraceKind(item.kind)) {
         if (isLive && (item.status === "running" || item.status === "streaming")) hasLivePulse = true;
-        pendingTraceRows.push(renderTraceRow(item, isLive));
+        pendingTraceItems.push(item);
         continue;
       }
       flushTraces();
+      if (item.kind === "steer") {
+        blocks.push(`<div class="stream-steer">
+          <span class="stream-sigil steer">↳</span>
+          <span class="stream-trace-tag">${esc(item.label || "纠偏")}</span>
+          <span class="stream-trace-text">${esc(item.text)}</span>
+        </div>`);
+        continue;
+      }
+      if (item.kind === "error") {
+        blocks.push(`<div class="error-box">${ICONS.alert}<span>${esc(item.text)}</span></div>`);
+        continue;
+      }
       const txt = String(item.text ?? "").trim();
       if (!txt) continue;
       const itemStreaming = isLive && item.status === "streaming";
@@ -1536,6 +1617,14 @@
         if (opening && job && (job.detailOmitted || (job.threadId && (!Array.isArray(job.streamItems) || job.streamItems.length === 0)))) {
           pollNow(true, { fast: true });
         }
+      };
+    });
+
+    document.querySelectorAll("#jobsList [data-trace-group]").forEach((det) => {
+      det.ontoggle = () => {
+        const key = det.getAttribute("data-trace-group");
+        if (!key) return;
+        det.open ? state.expandedTraceGroups.add(key) : state.expandedTraceGroups.delete(key);
       };
     });
 

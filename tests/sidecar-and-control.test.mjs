@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
 import { runCommand } from "../scripts/lib/process.mjs";
-import { getPluginDataRoot, upsertJob } from "../scripts/lib/state-store.mjs";
+import { getPluginDataRoot, loadState, upsertJob } from "../scripts/lib/state-store.mjs";
 import { applyTurnNotification, createTurnCaptureState } from "../scripts/lib/turn-capture.mjs";
 import { CONSOLE_API_VERSION, createConsoleApi, extractSdkParams } from "../sidecars/codex-console/server.mjs";
 import { createTempGitRepo, getDeadPid, withTempPluginData } from "./test-helpers.mjs";
@@ -477,6 +478,8 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     assert.ok(uiAppJs.includes("__ANTIGRAVITY_SIDECAR_CONFIG__"), "app.js must read host injected config fallback");
     assert.ok(uiAppJs.includes('value="" disabled selected'), "app.js must guard project select with placeholder when unmatched");
     assert.ok(uiAppJs.includes("renderCodexStream"), "app.js must render full Codex stream output");
+    assert.ok(uiAppJs.includes('details class="stream-trace-group'), "app.js must render collapsible tool-call details groups");
+    assert.ok(uiAppJs.includes("summarizeTraceGroup"), "app.js must summarize folded tool-call groups");
     for (const removedToken of ["renderStepper", "loadLog", "执行步骤", "原始日志", "展开全文", "expandedTimelines", "expandedLogs", "expandedFullText"]) {
       assert.equal(uiAppJs.includes(removedToken), false, `app.js must not contain removed feature token: ${removedToken}`);
     }
@@ -695,6 +698,82 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     });
     assert.equal(cap.streamItems.length, 1);
     assert.equal(cap.streamItems[0].text, "auditor", "wait collabAgentToolCall must preserve friendly agent label");
+
+    // 11. Native Codex thread_history_1.sqlite fallback for archived threads (no rollout file) + zero streamItems duplication in state.json
+    let DatabaseSync = null;
+    try {
+      DatabaseSync = createRequire(import.meta.url)("node:sqlite")?.DatabaseSync ?? null;
+    } catch {
+      DatabaseSync = null;
+    }
+    if (DatabaseSync) {
+      const histDbPath = path.join(fakeCodexDir, "thread_history_1.sqlite");
+      const hdb = new DatabaseSync(histDbPath);
+      hdb.exec(`
+        CREATE TABLE thread_turns (
+          thread_id TEXT NOT NULL,
+          turn_id TEXT NOT NULL,
+          rollout_ordinal INTEGER NOT NULL,
+          PRIMARY KEY (thread_id, turn_id)
+        );
+        CREATE TABLE thread_items (
+          thread_id TEXT NOT NULL,
+          turn_id TEXT NOT NULL,
+          item_id TEXT NOT NULL,
+          rollout_ordinal INTEGER NOT NULL,
+          item_type TEXT NOT NULL,
+          item_json TEXT NOT NULL,
+          PRIMARY KEY (thread_id, turn_id, item_id)
+        );
+      `);
+      hdb.prepare("INSERT INTO thread_turns (thread_id, turn_id, rollout_ordinal) VALUES (?, ?, ?)").run(revJob.threadId, revJob.turnId || "t-archived", 1);
+      const insItem = hdb.prepare(
+        "INSERT INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, item_type, item_json) VALUES (?, ?, ?, ?, ?, ?)"
+      );
+      insItem.run(
+        revJob.threadId,
+        revJob.turnId || "t-archived",
+        "m1",
+        1,
+        "agentMessage",
+        JSON.stringify({ type: "agentMessage", id: "m1", phase: "commentary", text: "从 Codex 原生 SQLite 历史直接读取。" })
+      );
+      insItem.run(
+        revJob.threadId,
+        revJob.turnId || "t-archived",
+        "c1",
+        2,
+        "commandExecution",
+        JSON.stringify({ type: "commandExecution", id: "c1", command: "/bin/zsh -lc 'npm test'", exitCode: 0, status: "completed" })
+      );
+      hdb.close();
+
+      const archivedStatus = await api.getStatus({ workspace: repoA, conversationId: "conv-shared", scope: "session", expand: revJob.jobId, fast: true });
+      const hydratedRev = archivedStatus.conversationJobs.find((j) => j.jobId === revJob.jobId);
+      assert.equal(hydratedRev.streamItems.length, 2, "Archived thread without rollout JSONL should hydrate directly from thread_history_1.sqlite");
+      assert.equal(hydratedRev.streamItems[0].text, "从 Codex 原生 SQLite 历史直接读取。");
+      assert.equal(hydratedRev.streamItems[1].kind, "command");
+      assert.equal(hydratedRev.streamItems[1].text, "npm test");
+
+      // Also verify completed job with existing native Codex rollout does NOT duplicate streamItems into plugin state.json
+      const nativeJob = await manager.startTask({ cwd: repoA, prompt: "[STREAM_DEMO] native rollout present", conversationId: "conv-shared" });
+      fs.writeFileSync(
+        path.join(rolloutDir, `rollout-2026-12-11T11-00-00-${nativeJob.threadId}.jsonl`),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "item_completed",
+            turn_id: nativeJob.turnId || "t-native",
+            item: { type: "AgentMessage", id: "nm1", phase: "commentary", content: [{ type: "Text", text: "Native rollout stream" }] }
+          }
+        }) + "\n",
+        "utf8"
+      );
+      const nativeDone = await manager.waitForJobs({ jobIds: [nativeJob.jobId], cwd: repoA, waitMode: "all", timeoutMs: 5_000 });
+      assert.equal(nativeDone.completed[0].status, "completed");
+      const persistedNative = loadState(repoA).jobs.find((j) => j.jobId === nativeJob.jobId);
+      assert.deepEqual(persistedNative.streamItems, [], "Completed job with native Codex rollout must not duplicate streamItems into state.json");
+    }
   } finally {
     await api.close();
     await manager.close();

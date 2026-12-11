@@ -8,7 +8,8 @@ import { WorkspaceAppServerPool } from "./app-server-mux.mjs";
 import {
   getCodexAuthStatusFromClient,
   getCodexAvailability,
-  getCodexModelsAndLimitsFromClient
+  getCodexModelsAndLimitsFromClient,
+  hasNativeCodexHistory
 } from "./codex-env.mjs";
 import { consumeControlCommands } from "./control-queue.mjs";
 import { buildNativeReviewTarget, collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./git.mjs";
@@ -448,7 +449,16 @@ export class CodexJobManager {
   #serializeJobRecord(live) {
     const elapsedMs = computeJobElapsedMs(live);
     const isActive = live.status === "running" || live.status === "awaiting_input";
-    const rawStreamItems = live.capture?.streamItems ?? live.streamItems ?? [];
+    // Do not duplicate Codex's full stream in plugin state.json after completion when Codex's own rollout/SQLite history exists.
+    const nativePersisted =
+      !isActive &&
+      !live.ephemeral &&
+      Boolean(live.threadId) &&
+      hasNativeCodexHistory(live.threadId, {
+        startedAt: live.startedAt,
+        codexConfigPath: this.codexConfigPath
+      });
+    const rawStreamItems = nativePersisted ? [] : (live.capture?.streamItems ?? live.streamItems ?? []);
     const streamItems = serializeStreamItems(rawStreamItems, {
       finalMessage: live.finalMessage ?? "",
       reviewText: live.reviewText ?? "",

@@ -325,16 +325,30 @@ export function createConsoleApi(options = {}) {
 
     let streamItems = [];
     if (includeDetail) {
-      streamItems = Array.isArray(j.streamItems) ? j.streamItems : [];
-      if (streamItems.length === 0 && j.threadId && (isActive || isExpanded)) {
-        streamItems = readCodexRolloutStreamItems(j.threadId, {
+      const persistedStream = Array.isArray(j.streamItems) ? j.streamItems : [];
+      if (!isActive && isExpanded && j.threadId && !j.ephemeral) {
+        // Prefer Codex's own native history (rollout JSONL -> thread_history_1.sqlite) as the source of truth.
+        const nativeItems = readCodexRolloutStreamItems(j.threadId, {
           turnId: j.turnId ?? null,
           startedAt: j.startedAt ?? null,
           codexConfigPath,
-          isActive,
+          isActive: false,
           finalMessage: j.finalMessage ?? "",
           reviewText: j.reviewText ?? ""
         });
+        streamItems = nativeItems.length > 0 ? nativeItems : persistedStream;
+      } else {
+        streamItems = persistedStream;
+        if (streamItems.length === 0 && j.threadId && (isActive || isExpanded)) {
+          streamItems = readCodexRolloutStreamItems(j.threadId, {
+            turnId: j.turnId ?? null,
+            startedAt: j.startedAt ?? null,
+            codexConfigPath,
+            isActive,
+            finalMessage: j.finalMessage ?? "",
+            reviewText: j.reviewText ?? ""
+          });
+        }
       }
     }
 
