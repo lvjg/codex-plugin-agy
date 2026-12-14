@@ -1116,6 +1116,7 @@ if (typeof document !== "undefined") (function () {
     settingsConfigByWs: new Map(),
     statusCacheByWs: new Map(),
     pollSeq: 0,
+    idleStreak: 0,
     lastStatusVersion: "",
     settingsOpen: false,
     versionDismissed: false,
@@ -2949,10 +2950,15 @@ if (typeof document !== "undefined") (function () {
         if (state.uiStale) renderVersionBanner(state.lastStatus || data);
         if (state.renderDeferred && state.lastStatus) renderJobs(state.lastStatus);
         const prev = state.lastStatus;
-        const anyActive = Boolean(prev && ((prev.conversationActiveCount || 0) > 0 || (prev.sameWorkspaceActiveCount || 0) > 0));
-        schedulePoll(prev?.workingTree?.pending ? 450 : (anyActive ? 900 : 8000));
+        const anyActive = hasAnyActiveJobs(prev);
+        syncLiveTickTimer(anyActive);
+        if (!anyActive && !prev?.workingTree?.pending) {
+          state.idleStreak = Math.min(IDLE_BACKOFF_MS.length - 1, state.idleStreak + 1);
+        }
+        schedulePoll(computeNextPollMs(prev));
         return;
       }
+      state.idleStreak = 0;
       state.lastStatusVersion = typeof data.statusVersion === "string" ? data.statusVersion : "";
       state.lastStatus = data;
       // Standalone browser fallback (no host conversationId): auto-pick first tracked project with history.
@@ -2990,11 +2996,25 @@ if (typeof document !== "undefined") (function () {
       const activeDiffWs = state.diffWorkspace || data.workspaceRoot || "";
       if (state.activeView === "diff" && activeDiffWs && state.diffLoadedForWs !== activeDiffWs) loadDiff();
 
-      const anyActive = (data.conversationActiveCount || 0) > 0 || (data.sameWorkspaceActiveCount || 0) > 0;
-      schedulePoll(data.workingTree?.pending ? 450 : (anyActive ? 900 : 8000));
+      const anyActive = hasAnyActiveJobs(data);
+      syncLiveTickTimer(anyActive);
+      schedulePoll(computeNextPollMs(data));
     } catch {
-      if (seq === state.pollSeq) schedulePoll(8000);
+      if (seq === state.pollSeq) schedulePoll(12000);
     }
+  }
+
+  const IDLE_BACKOFF_MS = [8000, 8000, 12000, 20000, 30000];
+  const hasAnyActiveJobs = (data) =>
+    Boolean(data && ((data.conversationActiveCount || 0) > 0 || (data.sameWorkspaceActiveCount || 0) > 0));
+
+  function computeNextPollMs(data) {
+    if (data?.workingTree?.pending) return 450;
+    if (hasAnyActiveJobs(data)) {
+      state.idleStreak = 0;
+      return 900;
+    }
+    return IDLE_BACKOFF_MS[Math.min(state.idleStreak, IDLE_BACKOFF_MS.length - 1)];
   }
 
   function schedulePoll(ms) {
@@ -3003,14 +3023,33 @@ if (typeof document !== "undefined") (function () {
     state.pollTimer = setTimeout(() => pollNow(false), ms);
   }
 
-  state.tickTimer = setInterval(() => {
-    if (document.hidden) return;
-    const now = Date.now();
-    document.querySelectorAll("[data-live-start]").forEach((el) => {
-      const startMs = Date.parse(el.getAttribute("data-live-start") || "");
-      if (Number.isFinite(startMs)) el.textContent = formatDuration(Math.max(0, now - startMs));
-    });
-  }, 1000);
+  function syncLiveTickTimer(active) {
+    const shouldRun = Boolean(active && !document.hidden);
+    if (!shouldRun) {
+      if (state.tickTimer) {
+        clearInterval(state.tickTimer);
+        state.tickTimer = null;
+      }
+      return;
+    }
+    if (state.tickTimer) return;
+    state.tickTimer = setInterval(() => {
+      if (document.hidden) {
+        syncLiveTickTimer(false);
+        return;
+      }
+      const nodes = document.querySelectorAll("[data-live-start]");
+      if (nodes.length === 0) {
+        syncLiveTickTimer(false);
+        return;
+      }
+      const now = Date.now();
+      nodes.forEach((el) => {
+        const startMs = Date.parse(el.getAttribute("data-live-start") || "");
+        if (Number.isFinite(startMs)) el.textContent = formatDuration(Math.max(0, now - startMs));
+      });
+    }, 1000);
+  }
 
   // Masthead & Global Listeners
   $("navJobs").onclick = () => switchView("jobs");
@@ -3079,7 +3118,13 @@ if (typeof document !== "undefined") (function () {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollNow(false);
+    if (document.hidden) {
+      clearTimeout(state.pollTimer);
+      syncLiveTickTimer(false);
+    } else {
+      state.idleStreak = 0;
+      pollNow(false);
+    }
   });
 
   // Bootstrap: poll immediately with synchronous window.sidecar.conversationId so

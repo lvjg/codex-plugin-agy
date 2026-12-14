@@ -232,6 +232,7 @@ export class CodexJobManager {
       codexBin: this.codexBin,
       env: options.env ?? process.env,
       idleTtlMs: options.idleTtlMs,
+      maxClients: options.maxClients,
       onServerRequest: (req) => this.#handleIncomingServerRequest(req),
       onServerRequestResolved: (req) => this.#handleServerRequestResolved(req)
     });

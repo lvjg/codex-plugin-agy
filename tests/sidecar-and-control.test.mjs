@@ -7,9 +7,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
+import { WorkspaceAppServerPool } from "../scripts/lib/app-server-mux.mjs";
 import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
 import { runCommand } from "../scripts/lib/process.mjs";
-import { getPluginDataRoot, loadState, upsertJob } from "../scripts/lib/state-store.mjs";
+import { getJobLogPath, getPluginDataRoot, loadState, readLogTail, resolveJobsDir, upsertJob } from "../scripts/lib/state-store.mjs";
 import { applyTurnNotification, createTurnCaptureState } from "../scripts/lib/turn-capture.mjs";
 import { CONSOLE_API_VERSION, createConsoleApi, extractSdkParams } from "../sidecars/codex-console/server.mjs";
 import { createTempGitRepo, getDeadPid, withTempPluginData } from "./test-helpers.mjs";
@@ -861,4 +862,65 @@ test("Console Markdown renderer: web/file links, LaTeX MathML (inline & multi-li
   assert.equal(xssHtml.includes("data:text/html"), false);
   assert.equal(xssHtml.includes("<img"), false);
   assert.equal(xssHtml.includes("<script>"), false);
+});
+
+test("Resource governance: on-demand pool reaper, maxClients idle eviction, bounded readLogTail, and orphan log pruning", async () => {
+  const repo1 = createTempGitRepo("codex-res-1-", { name: "a.js", content: "export const a = 1;\n" });
+  const repo2 = createTempGitRepo("codex-res-2-", { name: "b.js", content: "export const b = 2;\n" });
+  const envData = withTempPluginData("codex-res-data-");
+
+  const pool = new WorkspaceAppServerPool({ codexBin: FAKE_CODEX, idleTtlMs: 60_000, maxClients: 1 });
+  try {
+    // 1. Reaper timer stays null while pool is empty (zero idle wakeups)
+    assert.equal(pool.reaperTimer, null);
+
+    const c1 = await pool.getClient(repo1);
+    assert.ok(pool.reaperTimer, "Reaper starts once a client enters the pool");
+    assert.equal(pool.clients.size, 1);
+
+    // 2. Connecting repo2 with maxClients=1 immediately evicts idle repo1 client
+    const c2 = await pool.getClient(repo2);
+    assert.equal(pool.clients.size, 1);
+    assert.equal(c1.closed, true, "Idle client beyond maxClients must be closed immediately");
+    assert.equal(c2.closed, false);
+
+    // Reaping closes idle client and stops reaperTimer
+    c2.lastActivityAt = Date.now() - 120_000;
+    pool.reapIdleClients();
+    assert.equal(pool.clients.size, 0);
+    assert.equal(pool.reaperTimer, null, "Reaper stops when pool empties");
+
+    // 3. Bounded readLogTail on a >64KB file returns exact final lines without partial leading line
+    const bigLog = getJobLogPath(repo1, "job-big-log");
+    fs.mkdirSync(path.dirname(bigLog), { recursive: true });
+    const bigLines = [];
+    for (let i = 1; i <= 1500; i += 1) {
+      bigLines.push(`[2026-12-14T00:00:00.000Z] line-${String(i).padStart(4, "0")} ${"x".repeat(60)}`);
+    }
+    fs.writeFileSync(bigLog, bigLines.join("\n") + "\n", "utf8");
+    const tail = readLogTail(bigLog, 5);
+    assert.equal(tail.length, 5);
+    assert.ok(tail[0].includes("line-1496"));
+    assert.ok(tail[4].includes("line-1500"));
+
+    // 4. Orphan .log files in jobsDir are automatically cleaned up during upsertJob/pruneJobs
+    const orphanLog = path.join(resolveJobsDir(repo1), "orphan-stale.log");
+    fs.writeFileSync(orphanLog, "stale\n", "utf8");
+    assert.equal(fs.existsSync(orphanLog), true);
+    upsertJob(repo1, {
+      jobId: "job-big-log",
+      kind: "task",
+      status: "completed",
+      workspaceRoot: repo1,
+      logPath: bigLog,
+      startedAt: new Date().toISOString()
+    });
+    assert.equal(fs.existsSync(bigLog), true, "Active/kept job log must be preserved");
+    assert.equal(fs.existsSync(orphanLog), false, "Orphan log file must be pruned");
+  } finally {
+    await pool.closeAll();
+    fs.rmSync(repo1, { recursive: true, force: true });
+    fs.rmSync(repo2, { recursive: true, force: true });
+    envData.restore();
+  }
 });

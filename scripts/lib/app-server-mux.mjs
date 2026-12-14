@@ -13,8 +13,14 @@ import {
 } from "./turn-capture.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
-const DEFAULT_IDLE_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_MAX_POOLED_CLIENTS = 3;
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 15_000;
+
+function resolveDefaultIdleTtlMs() {
+  const raw = Number(process.env.CODEX_IDLE_TTL_MS);
+  return Number.isFinite(raw) && raw >= 5_000 ? raw : DEFAULT_IDLE_TTL_MS;
+}
 
 function readPackageVersion() {
   try {
@@ -547,12 +553,56 @@ export class MuxAppServerClient {
 export class WorkspaceAppServerPool {
   constructor(options = {}) {
     this.options = options;
-    this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+    this.idleTtlMs = options.idleTtlMs ?? resolveDefaultIdleTtlMs();
+    this.maxClients = Number.isInteger(options.maxClients) && options.maxClients > 0
+      ? options.maxClients
+      : DEFAULT_MAX_POOLED_CLIENTS;
     this.clients = new Map();
     this.connecting = new Map();
     this.closed = false;
-    this.reaperTimer = setInterval(() => this.reapIdleClients(), Math.min(60_000, Math.max(5_000, this.idleTtlMs / 3)));
+    this.reaperTimer = null;
+  }
+
+  #ensureReaperRunning() {
+    if (this.closed || this.reaperTimer || this.clients.size === 0) {
+      return;
+    }
+    const intervalMs = Math.min(60_000, Math.max(2_000, Math.floor(this.idleTtlMs / 3)));
+    this.reaperTimer = setInterval(() => this.reapIdleClients(), intervalMs);
     this.reaperTimer.unref?.();
+  }
+
+  #stopReaperIfEmpty() {
+    if (this.clients.size === 0 && this.reaperTimer) {
+      clearInterval(this.reaperTimer);
+      this.reaperTimer = null;
+    }
+  }
+
+  #evictExcessIdleClients() {
+    while (this.clients.size > this.maxClients) {
+      let oldestRoot = null;
+      let oldestAt = Infinity;
+      for (const [root, client] of this.clients.entries()) {
+        if (client.closed) {
+          this.clients.delete(root);
+          oldestRoot = null;
+          break;
+        }
+        if (client.activeCaptureCount === 0 && client.lastActivityAt < oldestAt) {
+          oldestAt = client.lastActivityAt;
+          oldestRoot = root;
+        }
+      }
+      if (!oldestRoot) {
+        if (this.clients.size <= this.maxClients) break;
+        // All remaining clients have active captures; never kill an in-flight turn.
+        break;
+      }
+      const victim = this.clients.get(oldestRoot);
+      this.clients.delete(oldestRoot);
+      victim?.close?.().catch(() => {});
+    }
   }
 
   #getAliveClientForRoot(workspaceRoot) {
@@ -563,6 +613,7 @@ export class WorkspaceAppServerPool {
     }
     if (existing?.closed) {
       this.clients.delete(workspaceRoot);
+      this.#stopReaperIfEmpty();
     }
     return null;
   }
@@ -600,6 +651,8 @@ export class WorkspaceAppServerPool {
           throw new Error("WorkspaceAppServerPool is closed.");
         }
         this.clients.set(workspaceRoot, client);
+        this.#evictExcessIdleClients();
+        this.#ensureReaperRunning();
         return client;
       })
       .catch((err) => {
@@ -634,11 +687,15 @@ export class WorkspaceAppServerPool {
         client.close().catch(() => {});
       }
     }
+    this.#stopReaperIfEmpty();
   }
 
   async closeAll() {
     this.closed = true;
-    clearInterval(this.reaperTimer);
+    if (this.reaperTimer) {
+      clearInterval(this.reaperTimer);
+      this.reaperTimer = null;
+    }
     const closes = [];
     for (const client of this.clients.values()) {
       closes.push(client.close().catch(() => {}));

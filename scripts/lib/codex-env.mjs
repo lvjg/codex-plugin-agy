@@ -330,10 +330,22 @@ export function readCodexSessionTitles(codexConfigPath = undefined) {
 }
 
 const ROLLOUT_MISS_TTL_MS = 10_000;
+const MAX_ROLLOUT_PATH_CACHE = 120;
+const MAX_ROLLOUT_FILE_CACHE = 24;
+const MAX_SQLITE_HISTORY_CACHE = 24;
+const MAX_CACHED_TURN_ITEMS = 160;
 const rolloutPathCache = new Map(); // `${codexHome}:${threadId}` -> { path: string | null, checkedAt: number }
 const rolloutFileCache = new Map(); // filePath -> { ino, mtimeMs, size, offset, byTurn, lastTurnKey }
 const sqliteHistoryCache = new Map(); // `${dbPath}:${threadId}:${turnId || "*"}` -> { stamp, items }
 let cachedDatabaseSync = undefined; // undefined = not tried, null = unavailable
+
+function setBoundedCache(map, key, value, maxSize) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    map.delete(map.keys().next().value);
+  }
+}
 
 function getNodeSqliteDatabaseSync() {
   if (cachedDatabaseSync !== undefined) {
@@ -439,13 +451,17 @@ function findRolloutPathForThread(codexHome, threadId, startedAt, { allowSqlite 
   }
 
   const remember = (resolvedPath) => {
-    if (rolloutPathCache.size > 300) rolloutPathCache.clear();
-    rolloutPathCache.set(cacheKey, {
-      path: resolvedPath,
-      checkedAt: Date.now(),
-      anchorDirMtime: statDirMtime(anchorDir),
-      checkedSqlite: allowSqlite
-    });
+    setBoundedCache(
+      rolloutPathCache,
+      cacheKey,
+      {
+        path: resolvedPath,
+        checkedAt: Date.now(),
+        anchorDirMtime: statDirMtime(anchorDir),
+        checkedSqlite: allowSqlite
+      },
+      MAX_ROLLOUT_PATH_CACHE
+    );
     return resolvedPath;
   };
 
@@ -559,6 +575,9 @@ function upsertParsedItem(arr, parsed) {
     arr[existingIdx] = parsed;
   } else {
     arr.push(parsed);
+    if (arr.length > MAX_CACHED_TURN_ITEMS) {
+      arr.splice(0, arr.length - MAX_CACHED_TURN_ITEMS);
+    }
   }
 }
 
@@ -643,8 +662,7 @@ function loadRolloutFileIncremental(rolloutPath) {
   state.ino = stat.ino;
   state.mtimeMs = stat.mtimeMs;
   state.size = stat.size;
-  if (rolloutFileCache.size > 60) rolloutFileCache.clear();
-  rolloutFileCache.set(rolloutPath, state);
+  setBoundedCache(rolloutFileCache, rolloutPath, state, MAX_ROLLOUT_FILE_CACHE);
   return state;
 }
 
@@ -685,8 +703,7 @@ function readCodexSqliteHistoryItems(codexHome, threadId, turnId = null) {
       const parsed = parseRolloutItemCompleted(item);
       if (parsed) upsertParsedItem(parsedItems, parsed);
     }
-    if (sqliteHistoryCache.size > 60) sqliteHistoryCache.clear();
-    sqliteHistoryCache.set(cacheKey, { stamp, items: parsedItems });
+    setBoundedCache(sqliteHistoryCache, cacheKey, { stamp, items: parsedItems }, MAX_SQLITE_HISTORY_CACHE);
     return parsedItems;
   });
 }

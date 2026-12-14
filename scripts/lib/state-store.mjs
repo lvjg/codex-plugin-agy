@@ -14,19 +14,24 @@ const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 10_000;
 const CORRUPT_LOCK_GRACE_MS = 2_000;
 const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+const MAX_PARSED_STATE_CACHE = 60;
+const MAX_LOG_TAIL_READ_BYTES = 64 * 1024;
 const PARSED_STATE_CACHE = new Map(); // stateFile -> { ino, mtimeMs, size, parsed }
 
 function readCachedStateJson(stateFile) {
   const stat = fs.statSync(stateFile);
   const hit = PARSED_STATE_CACHE.get(stateFile);
   if (hit && hit.ino === stat.ino && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    PARSED_STATE_CACHE.delete(stateFile);
+    PARSED_STATE_CACHE.set(stateFile, hit);
     return { parsed: hit.parsed, stat };
   }
   const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-  if (PARSED_STATE_CACHE.size > 200) {
-    PARSED_STATE_CACHE.clear();
-  }
+  PARSED_STATE_CACHE.delete(stateFile);
   PARSED_STATE_CACHE.set(stateFile, { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, parsed });
+  while (PARSED_STATE_CACHE.size > MAX_PARSED_STATE_CACHE) {
+    PARSED_STATE_CACHE.delete(PARSED_STATE_CACHE.keys().next().value);
+  }
   return { parsed, stat };
 }
 
@@ -417,6 +422,15 @@ function pruneJobs(jobs, cwd) {
   const dropped = inactive.slice(inactiveBudget);
 
   const jobsDir = resolveJobsDir(cwd);
+  const kept = [...active, ...keptInactive];
+  const keptLogNames = new Set(
+    kept
+      .map((j) => {
+        const p = j?.logPath || (j?.jobId ? getJobLogPath(cwd, j.jobId) : null);
+        return p ? path.basename(p) : null;
+      })
+      .filter(Boolean)
+  );
   for (const job of dropped) {
     const candidate = job?.logPath || (job?.jobId ? getJobLogPath(cwd, job.jobId) : null);
     if (candidate && isStrictlyInsideDir(jobsDir, candidate)) {
@@ -427,8 +441,25 @@ function pruneJobs(jobs, cwd) {
       }
     }
   }
+  try {
+    for (const name of fs.readdirSync(jobsDir)) {
+      if (!name.endsWith(".log") || keptLogNames.has(name)) {
+        continue;
+      }
+      const orphan = path.join(jobsDir, name);
+      if (isStrictlyInsideDir(jobsDir, orphan)) {
+        try {
+          fs.unlinkSync(orphan);
+        } catch {
+          // Ignore orphan log cleanup errors.
+        }
+      }
+    }
+  } catch {
+    // Ignore missing or unreadable jobsDir.
+  }
 
-  return [...active, ...keptInactive].sort((a, b) =>
+  return kept.sort((a, b) =>
     String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))
   );
 }
@@ -617,12 +648,40 @@ export function appendJobLog(logPath, line) {
 }
 
 export function readLogTail(logPath, maxLines = 40) {
-  if (!logPath || !fs.existsSync(logPath)) {
+  if (!logPath) {
     return [];
   }
-  const content = fs.readFileSync(logPath, "utf8");
+  let stat;
+  try {
+    stat = fs.statSync(logPath);
+  } catch {
+    return [];
+  }
+  if (!stat.isFile() || stat.size === 0) {
+    return [];
+  }
+  const limit = Math.max(1, Math.min(200, Number(maxLines) || 40));
+  const readBytes = Math.min(stat.size, MAX_LOG_TAIL_READ_BYTES);
+  const startOffset = stat.size - readBytes;
+  const fd = fs.openSync(logPath, "r");
+  let content = "";
+  try {
+    const buf = Buffer.allocUnsafe(readBytes);
+    let offset = 0;
+    while (offset < readBytes) {
+      const n = fs.readSync(fd, buf, offset, readBytes - offset, startOffset + offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    content = buf.subarray(0, offset).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
   const lines = content.split(/\r?\n/).filter(Boolean);
-  return lines.slice(-Math.max(1, Math.min(200, Number(maxLines) || 40)));
+  if (startOffset > 0 && lines.length > limit) {
+    lines.shift(); // Drop potentially truncated leading line when reading mid-file.
+  }
+  return lines.slice(-limit);
 }
 
 export function generateJobId(prefix = "codex") {

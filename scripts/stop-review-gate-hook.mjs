@@ -4,17 +4,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { MuxAppServerClient } from "./lib/app-server-mux.mjs";
-import { getCodexAvailability } from "./lib/codex-env.mjs";
-import { computeWorkingTreeFingerprint, ensureGitRepository } from "./lib/git.mjs";
 import { readHookInput, writeHookOutput } from "./lib/hooks.mjs";
 import { isMainModule } from "./lib/process.mjs";
-import { interpolateTemplate, loadPromptTemplate } from "./lib/prompts.mjs";
 import {
-  getConfig,
   getLastReviewedDiffHash,
   isJobActive,
-  listJobs,
+  loadStateReadOnly,
   setLastReviewedDiffHash
 } from "./lib/state-store.mjs";
 import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
@@ -53,6 +48,10 @@ export function parseStopReviewOutput(rawOutput) {
 }
 
 async function runEphemeralStopReview(workspaceRoot, input, codexBin) {
+  const [{ MuxAppServerClient }, { interpolateTemplate, loadPromptTemplate }] = await Promise.all([
+    import("./lib/app-server-mux.mjs"),
+    import("./lib/prompts.mjs")
+  ]);
   const timeoutMs = getStopReviewTimeoutMs();
   let client = null;
   let timeoutTimer = null;
@@ -151,12 +150,13 @@ async function main() {
 
   const cwd = input.cwd || input.workspacePaths?.[0] || process.cwd();
   const workspaceRoot = resolveWorkspaceRoot(cwd);
-  const config = getConfig(workspaceRoot);
+  const wsState = loadStateReadOnly(workspaceRoot);
+  const config = wsState.config;
   const conversationId = input.conversationId || null;
 
   // 2. Optionally keep agent alive while jobs strictly belonging to THIS conversation are running.
   if (config.blockStopWhileJobsRunning && conversationId) {
-    const activeJob = listJobs(workspaceRoot).find(
+    const activeJob = wsState.jobs.find(
       (job) => job.conversationId === conversationId && isJobActive(job)
     );
     if (activeJob) {
@@ -168,13 +168,17 @@ async function main() {
     }
   }
 
-  // 3. Opt-in gate disabled -> immediate allow.
+  // 3. Opt-in gate disabled -> immediate allow (without loading git/codex-env/app-server modules).
   if (!config.stopReviewGate) {
     writeHookOutput({});
     return;
   }
 
   // 4. Compute working-tree content fingerprint (handles git repo check & dedup).
+  const [{ computeWorkingTreeFingerprint, ensureGitRepository }, { getCodexAvailability }] = await Promise.all([
+    import("./lib/git.mjs"),
+    import("./lib/codex-env.mjs")
+  ]);
   let diffHash = null;
   try {
     ensureGitRepository(workspaceRoot);

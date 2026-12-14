@@ -54,8 +54,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 const PROBE_CACHE_TTL_MS = 300_000;
 const WORKING_TREE_CACHE_TTL_MS = 10_000;
+const MAX_WORKING_TREE_CACHE = 30;
 const PROJECTS_CACHE_TTL_MS = 5_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 3_500;
+const SIDECAR_POOL_IDLE_TTL_MS = 15_000;
 
 const STATIC_FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -133,7 +135,9 @@ export function createConsoleApi(options = {}) {
       jobManager = new CodexJobManager({
         codexBin,
         codexConfigPath,
-        env: probeEnv
+        env: probeEnv,
+        idleTtlMs: options.idleTtlMs ?? SIDECAR_POOL_IDLE_TTL_MS,
+        maxClients: options.maxClients ?? 1
       });
     }
     return jobManager;
@@ -254,13 +258,21 @@ export function createConsoleApi(options = {}) {
     return projects.map((p) => ({ ...p }));
   }
 
+  function cacheWorkingTree(workspaceRoot, summary) {
+    workingTreeCache.delete(workspaceRoot);
+    workingTreeCache.set(workspaceRoot, { checkedAt: Date.now(), summary });
+    while (workingTreeCache.size > MAX_WORKING_TREE_CACHE) {
+      workingTreeCache.delete(workingTreeCache.keys().next().value);
+    }
+  }
+
   function refreshWorkingTreeInBackground(workspaceRoot) {
     if (!workspaceRoot || inflightWorkingTree.has(workspaceRoot)) {
       return;
     }
     const p = computeWorkingTreeSummaryAsync(workspaceRoot)
       .then((summary) => {
-        workingTreeCache.set(workspaceRoot, { checkedAt: Date.now(), summary });
+        cacheWorkingTree(workspaceRoot, summary);
       })
       .catch(() => {})
       .finally(() => {
@@ -283,7 +295,7 @@ export function createConsoleApi(options = {}) {
       return { isGit, pending: isGit, filesCount: 0, added: 0, deleted: 0, sampleFiles: [] };
     }
     const summary = computeWorkingTreeSummary(workspaceRoot);
-    workingTreeCache.set(workspaceRoot, { checkedAt: Date.now(), summary });
+    cacheWorkingTree(workspaceRoot, summary);
     return summary;
   }
 
