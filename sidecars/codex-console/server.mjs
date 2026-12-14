@@ -60,7 +60,6 @@ const DEFAULT_PROBE_TIMEOUT_MS = 3_500;
 const STATIC_FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/styles.css": ["styles.css", "text/css; charset=utf-8"],
-  "/markdown.js": ["markdown.js", "application/javascript; charset=utf-8"],
   "/app.js": ["app.js", "application/javascript; charset=utf-8"]
 };
 

@@ -469,11 +469,9 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
 
     const uiHtml = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "index.html"), "utf8");
     const preloadIdx = uiHtml.indexOf('<script src="/preload.js"></script>');
-    const mdMatch = uiHtml.match(/<script src="\/markdown\.js(?:\?[^"]*)?"><\/script>/);
     const appMatch = uiHtml.match(/<script src="\/app\.js(?:\?[^"]*)?"><\/script>/);
     assert.ok(preloadIdx > 0, "public/index.html must include /preload.js");
-    assert.ok(mdMatch && mdMatch.index > preloadIdx, "public/index.html must load /markdown.js after /preload.js");
-    assert.ok(appMatch && appMatch.index > mdMatch.index, "public/index.html must load /app.js after /markdown.js");
+    assert.ok(appMatch && appMatch.index > preloadIdx, "public/index.html must load /app.js after /preload.js");
 
     const uiAppJs = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "app.js"), "utf8");
     const uiCss = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "styles.css"), "utf8");
@@ -787,9 +785,9 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
 });
 
 test("Console Markdown renderer: web/file links, LaTeX MathML (inline & multi-line display), tables, fences, and XSS safety", () => {
-  const mdSrc = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "markdown.js"), "utf8");
+  const appSrc = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "app.js"), "utf8");
   const sandbox = { globalThis: {} };
-  vm.runInNewContext(mdSrc, sandbox);
+  vm.runInNewContext(appSrc, sandbox);
   const { renderMarkdown, renderInlineMarkdown, renderLatexToMathML } = sandbox.globalThis.CodexMarkdown;
 
   // 1. Web links, bare URLs, local file links (absolute, file://, line anchors), and code-in-link (no nested <button>)

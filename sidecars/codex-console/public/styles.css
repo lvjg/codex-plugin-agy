@@ -1490,15 +1490,20 @@ button, input, textarea, select { font: inherit; color: inherit; }
   transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
 .md-file-pill, .file-pill { font-family: var(--mono); font-size: 10.8px; }
-.md-file-link { font-family: var(--sans); font-weight: 540; line-height: 1.4; }
+.md-file-link {
+  font-family: var(--sans);
+  font-weight: 540;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+}
 .md-file-pill:hover, .file-pill:hover, .md-file-link:hover {
   background: color-mix(in srgb, var(--sky) 20%, var(--card-bg));
 }
 .md-file-pill svg, .md-file-link svg { width: 10.5px; height: 10.5px; flex-shrink: 0; }
 .md-link {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 2.5px;
+  display: inline;
   color: var(--indigo);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--indigo) 42%, transparent);
@@ -1512,10 +1517,11 @@ button, input, textarea, select { font: inherit; color: inherit; }
   text-decoration-color: var(--sky);
 }
 .md-link-ico {
+  display: inline-block;
   width: 10.5px;
   height: 10.5px;
-  flex-shrink: 0;
-  align-self: center;
+  vertical-align: -1.5px;
+  margin-left: 2.5px;
   opacity: 0.72;
 }
 .md-task-item {
@@ -1551,6 +1557,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
   vertical-align: baseline;
   padding: 0 1.5px;
   color: var(--ink);
+  white-space: nowrap;
+  word-break: normal;
 }
 .md-math-block {
   margin: 9px 0;
@@ -1561,6 +1569,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
   overflow-x: auto;
   color: var(--ink);
   text-align: center;
+  word-break: normal;
 }
 .md-math-inline math,
 .md-math-block math {
