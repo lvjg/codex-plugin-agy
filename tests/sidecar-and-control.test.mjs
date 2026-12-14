@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { CodexJobManager } from "../scripts/lib/job-manager.mjs";
 import { runCommand } from "../scripts/lib/process.mjs";
@@ -468,9 +469,11 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
 
     const uiHtml = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "index.html"), "utf8");
     const preloadIdx = uiHtml.indexOf('<script src="/preload.js"></script>');
+    const mdMatch = uiHtml.match(/<script src="\/markdown\.js(?:\?[^"]*)?"><\/script>/);
     const appMatch = uiHtml.match(/<script src="\/app\.js(?:\?[^"]*)?"><\/script>/);
     assert.ok(preloadIdx > 0, "public/index.html must include /preload.js");
-    assert.ok(appMatch && appMatch.index > preloadIdx, "public/index.html must load /preload.js before /app.js");
+    assert.ok(mdMatch && mdMatch.index > preloadIdx, "public/index.html must load /markdown.js after /preload.js");
+    assert.ok(appMatch && appMatch.index > mdMatch.index, "public/index.html must load /app.js after /markdown.js");
 
     const uiAppJs = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "app.js"), "utf8");
     const uiCss = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "styles.css"), "utf8");
@@ -781,4 +784,83 @@ test("Phase 3: Cross-project conversationId aggregation, clean empty state, nati
     fs.rmSync(repoB, { recursive: true, force: true });
     envData.restore();
   }
+});
+
+test("Console Markdown renderer: web/file links, LaTeX MathML (inline & multi-line display), tables, fences, and XSS safety", () => {
+  const mdSrc = fs.readFileSync(path.join(PLUGIN_ROOT, "sidecars", "codex-console", "public", "markdown.js"), "utf8");
+  const sandbox = { globalThis: {} };
+  vm.runInNewContext(mdSrc, sandbox);
+  const { renderMarkdown, renderInlineMarkdown, renderLatexToMathML } = sandbox.globalThis.CodexMarkdown;
+
+  // 1. Web links, bare URLs, local file links (absolute, file://, line anchors), and code-in-link (no nested <button>)
+  const linksHtml = renderInlineMarkdown(
+    '参考 [IBM 官方仓库](https://github.com/IBM/flow-bench)、[tasks.py L15–49](https://github.com/org/repo/blob/main/tasks.py#L15-L49)、[`sop-blueprint.ts`](/Users/dev/sop-blueprint.ts#L123)、[文档 01](file:///Users/dev/01%20design.md#L129) 与 https://arxiv.org/abs/2506.07982。'
+  );
+  assert.match(linksHtml, /<a class="md-link" href="https:\/\/github\.com\/IBM\/flow-bench" target="_blank" rel="noopener noreferrer"/);
+  assert.match(linksHtml, /<a class="md-link" href="https:\/\/github\.com\/org\/repo\/blob\/main\/tasks\.py#L15-L49"[^>]*><span>tasks\.py L15–49<\/span>/);
+  assert.match(linksHtml, /<button type="button" class="md-file-link" data-copy="\/Users\/dev\/sop-blueprint\.ts#L123"[^>]*>.*<span><code class="md-inline-code">sop-blueprint\.ts<\/code><\/span><\/button>/);
+  assert.match(linksHtml, /<button type="button" class="md-file-link" data-copy="\/Users\/dev\/01 design\.md#L129"/);
+  assert.match(linksHtml, /<a class="md-link" href="https:\/\/arxiv\.org\/abs\/2506\.07982"/);
+  assert.equal(linksHtml.includes("](https://"), false, "Markdown web links must not leak raw syntax");
+  assert.equal(linksHtml.includes("](/Users/"), false, "Markdown local file links must not leak raw syntax");
+  // Ensure no nested interactive <button> inside <a> or <button>
+  const anchors = linksHtml.match(/<a\b[^>]*>(?:(?!<\/a>)[\s\S])*?<\/a>/g) || [];
+  for (const a of anchors) assert.equal(a.includes("<button"), false, "<a> must never wrap a <button>");
+
+  // 2. LaTeX math: \(...\), multi-line \[...\], $$...$$, $...$, and link containing inline math
+  const mathMd = [
+    "集合 \\(D_{\\text{hidden}}\\) 与指标 \\(s_{ij}\\)，以及链接 [指标 \\(QP\\)](/Users/dev/metrics.md)：",
+    "",
+    "\\[",
+    "QP=\\frac{\\sum_{q\\in Q}\\mathbb{1}[\\mathrm{valid}(q)]}{|Q|}",
+    "\\]",
+    "",
+    "\\[",
+    "RA=\\frac{|R_{\\text{effective}}\\cap C|}",
+    "{|R_{\\text{effective}}|}",
+    "\\]",
+    "",
+    "$$",
+    "pass^3=\\frac{1}{N}\\sum_{i=1}^{N}\\prod_{j=1}^{3}s_{ij}",
+    "$$",
+    "",
+    "价格 $100 与 $200 不应误判为公式，环境变量 $HOME 也不应误判，行内公式 $\\alpha + \\beta = \\gamma$ 应正确渲染。"
+  ].join("\n");
+  const mathHtml = renderMarkdown(mathMd);
+  assert.equal((mathHtml.match(/<div class="md-math-block">/g) || []).length, 3);
+  assert.match(mathHtml, /<mfrac>/);
+  assert.match(mathHtml, /<munderover><mo largeop="true" movablelimits="true">∑<\/mo>/);
+  assert.match(mathHtml, /<munderover><mo largeop="true" movablelimits="true">∏<\/mo>/);
+  assert.match(mathHtml, /𝟙/);
+  assert.match(mathHtml, /<mi mathvariant="normal">valid<\/mi>/);
+  assert.match(mathHtml, /<mtext>effective<\/mtext>/);
+  assert.match(mathHtml, /<mtext>hidden<\/mtext>/);
+  assert.match(mathHtml, /<mi>α<\/mi><mo>\+<\/mo><mi>β<\/mi><mo>=<\/mo><mi>γ<\/mi>/);
+  assert.match(mathHtml, /价格 \$100 与 \$200 不应误判为公式，环境变量 \$HOME 也不应误判/);
+  assert.match(mathHtml, /<button type="button" class="md-file-link" data-copy="\/Users\/dev\/metrics\.md"[^>]*>.*<span class="md-math-inline"><math/);
+
+  // 3. Matrix/cases/sqrt/left-right environments
+  const casesMl = renderLatexToMathML("f(x)=\\begin{cases} \\sqrt[3]{x} & x \\ge 0 \\\\ -x & x < 0 \\end{cases}", { display: true });
+  assert.match(casesMl, /<mtable>.*<mroot>.*<mo>≥<\/mo>.*<\/mtable>/);
+
+  // 4. Table with inline code pipes, math pipes, and code fence isolation
+  const tableAndFence = renderMarkdown([
+    "| 字段 | 类型 | 指标 |",
+    "|---|---|---|",
+    "| `status` | `string | null` | \\(|D \\cap A|\\) |",
+    "",
+    "```latex",
+    "[raw](https://example.com) \\(not_rendered\\)",
+    "```"
+  ].join("\n"));
+  assert.match(tableAndFence, /<td><code class="md-inline-code">string \| null<\/code><\/td>/);
+  assert.match(tableAndFence, /<td><span class="md-math-inline"><math[^>]*>.*∩.*<\/math><\/span><\/td>/);
+  assert.match(tableAndFence, /<pre>\[raw\]\(https:\/\/example\.com\) \\\(not_rendered\\\)<\/pre>/);
+
+  // 5. XSS safety: javascript:/data: links fail closed and HTML in prose/math is escaped
+  const xssHtml = renderMarkdown('[click](javascript:alert(1)) [data](data:text/html,<script>alert(1)</script>) <img src=x onerror=alert(1)> \\(\\text{<script>x</script>}\\)');
+  assert.equal(xssHtml.includes("javascript:"), false);
+  assert.equal(xssHtml.includes("data:text/html"), false);
+  assert.equal(xssHtml.includes("<img"), false);
+  assert.equal(xssHtml.includes("<script>"), false);
 });

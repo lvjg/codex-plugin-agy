@@ -1474,25 +1474,105 @@ button, input, textarea, select { font: inherit; color: inherit; }
   background: var(--inline-code-bg);
   color: var(--inline-code-ink);
 }
-.md-file-pill, .file-pill {
+.md-file-pill, .file-pill, .md-file-link {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-family: var(--mono);
-  font-size: 10.8px;
-  padding: 1px 6px;
+  gap: 3.5px;
+  font-size: 11px;
+  padding: 1px 6.5px;
   border-radius: 5px;
   background: var(--sky-soft);
   color: var(--sky);
   border: 1px solid var(--sky-border);
   cursor: pointer;
   vertical-align: baseline;
-  transition: background 120ms var(--ease);
+  max-width: 100%;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
-.md-file-pill:hover, .file-pill:hover {
+.md-file-pill, .file-pill { font-family: var(--mono); font-size: 10.8px; }
+.md-file-link { font-family: var(--sans); font-weight: 540; line-height: 1.4; }
+.md-file-pill:hover, .file-pill:hover, .md-file-link:hover {
   background: color-mix(in srgb, var(--sky) 20%, var(--card-bg));
 }
-.md-file-pill svg { width: 10px; height: 10px; flex-shrink: 0; }
+.md-file-pill svg, .md-file-link svg { width: 10.5px; height: 10.5px; flex-shrink: 0; }
+.md-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2.5px;
+  color: var(--indigo);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--indigo) 42%, transparent);
+  text-underline-offset: 2.5px;
+  font-weight: 520;
+  word-break: break-word;
+  transition: color 120ms var(--ease), text-decoration-color 120ms var(--ease);
+}
+.md-link:hover {
+  color: var(--sky);
+  text-decoration-color: var(--sky);
+}
+.md-link-ico {
+  width: 10.5px;
+  height: 10.5px;
+  flex-shrink: 0;
+  align-self: center;
+  opacity: 0.72;
+}
+.md-task-item {
+  list-style: none;
+  margin-left: -15px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.md-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+  border-radius: 3.5px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-bg);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  color: var(--accent-fg);
+}
+.md-task-box.checked {
+  background: var(--emerald);
+  border-color: var(--emerald);
+}
+
+/* Native MathML Core Formula Typography */
+.md-math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+  padding: 0 1.5px;
+  color: var(--ink);
+}
+.md-math-block {
+  margin: 9px 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--well) 74%, var(--card-bg));
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  color: var(--ink);
+  text-align: center;
+}
+.md-math-inline math,
+.md-math-block math {
+  font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", "Apple Symbols", math, serif;
+  color: inherit;
+}
+.md-math-inline math { font-size: 1.04em; }
+.md-math-block math { font-size: 1.12em; }
+.md-math-inline .tex-bf, .md-math-block .tex-bf { font-weight: 700; }
+.md-math-inline .tex-it, .md-math-block .tex-it { font-style: italic; }
+.md-math-inline .tex-sf, .md-math-block .tex-sf { font-family: var(--sans); }
+.md-math-inline .tex-tt, .md-math-block .tex-tt { font-family: var(--mono); font-size: 0.92em; }
 
 .md-code-block {
   margin: 7px 0;
